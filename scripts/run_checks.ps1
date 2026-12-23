@@ -4,7 +4,7 @@
 .DESCRIPTION
     All steps run even when an earlier one fails, so you see every problem at once.
 .PARAMETER Only
-    Run just these steps: fmt, clippy, test, python, scripts, deny, audit.
+    Run just these steps: fmt, clippy, test, fuzz, python, scripts, deny, audit.
 .PARAMETER SkipMissingTools
     A missing tool is reported as "skipped" instead of failing.
 .PARAMETER Python
@@ -28,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 try {
     # "powershell -File" hands over "fmt,clippy" as one piece of text, so split it here.
     $Only = @($Only | ForEach-Object { $_.Split(',').Trim() } | Where-Object { $_ })
-    $known = @('fmt', 'clippy', 'test', 'python', 'scripts', 'deny', 'audit')
+    $known = @('fmt', 'clippy', 'test', 'fuzz', 'python', 'scripts', 'deny', 'audit')
     foreach ($name in $Only) {
         if ($known -notcontains $name) { Stop-WithCode $ExitRefused "Unknown step '$name'. Choose from: $($known -join ', ')." }
     }
@@ -51,6 +51,8 @@ try {
             Arguments = @('clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings') }
         @{ Name = 'test'; What = 'Rust tests'; Tool = $cargo; Help = $needRust
             Arguments = @('test', '--workspace', '--locked') }
+        @{ Name = 'fuzz'; What = 'the programs in fuzz/ still compile'; Tool = $cargo; Help = $needRust
+            Arguments = @('check', '--locked', '--manifest-path', 'fuzz/Cargo.toml') }
         @{ Name = 'python'; What = 'FL Studio script tests'; Tool = $pythonExe
             Help = 'Python 3.9 or newer is missing. FL Studio brings its own; otherwise see python.org.'
             Arguments = @('-B', '-m', 'unittest', 'discover', '-s', 'fl_bridge/tests', '-p', 'test_*.py') }

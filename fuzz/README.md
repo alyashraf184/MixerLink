@@ -13,13 +13,12 @@ It needs nothing but the normal Rust compiler. The project in *this* folder uses
 lines of code an input reaches and keeps the inputs that reach new ones, so it finds deeper
 problems when it may run for hours.
 
-## Status: not compiled yet
+## Status: compiled, but never run
 
-**The programs in this folder have never been compiled or run.** They need the nightly Rust
-compiler and the package `libfuzzer-sys`. Neither is installed on the development PC, and nothing
-was downloaded for this. Expect that small fixes may be needed the first time.
+`scripts\run_checks.ps1` checks that these programs compile. **They have never been run**, because
+that needs the nightly Rust compiler, which is not installed on the development PC.
 
-What *is* compiled and tested is the part that matters: all rules are in
+What *is* run all the time is the part that matters: all rules are in
 `crates/mixerlink-sim/src/fuzz/targets.rs`, and both fuzzers use that same file.
 
 ## How to use it
