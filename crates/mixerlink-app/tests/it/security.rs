@@ -443,6 +443,28 @@ fn sa11_a_note_ends_when_its_player_may_no_longer_play() {
     wait_quick_silence(&pc);
 }
 
+/// Nobody could ever end such a note, because its player does not exist.
+#[test]
+fn sa11_notes_of_invented_people_are_ignored() {
+    let guest = Pc::with_config("Gus", |c| c.jam_enabled = true);
+    let host = Host::any();
+    enter(&guest, &host);
+    let play = |origin, note| {
+        let event = JamEvent::NoteOn {
+            note,
+            velocity: 100,
+        };
+        let msg = SyncMsg::Jam { origin, event };
+        host.runtime
+            .block_on(host.room.send_sync(Target::All, msg))
+            .unwrap();
+    };
+    play(PeerId([9; 16]), 60);
+    play(host.room.me().unwrap(), 62);
+    guest.wait("the honest note", |_| guest.fl.held_notes().contains(&62));
+    assert_eq!(guest.fl.held_notes(), [62]);
+}
+
 #[test]
 fn sa12_a_copied_name_is_pointed_out() {
     let (pc, ari) = (Pc::new("Hana"), Pc::new("Ari"));

@@ -51,7 +51,7 @@ What was done:
 2. **The attack programs of the first audit were run again** against the fixed code. They were changed only where needed:
    one new field, shorter waiting times, and a valid fingerprint in the attack on the table.
 3. **The new regression tests ran.** Nearly all were also checked the other way round: with the fix switched off,
-   the test must fail. For SA-08 the test fails only when both layers of protection are off. Two small extra guards have no such proof.
+   the test must fail. For SA-08 the test fails only when both layers of protection are off.
 
 | Attack | Before | Now |
 |---|---|---|
