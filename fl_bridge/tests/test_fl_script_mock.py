@@ -58,7 +58,15 @@ class Rig:
         for frame in codec.encode_message(msg_type, self.next_id, body):
             script.OnSysEx(Event(frame))
 
-    def set(self, key, value, guard=0):
+    def guard(self, key):
+        """The fingerprint an honest MixerLink would send along."""
+        fl = script._session.fl
+        host = fl.host_of(key)
+        return 0 if host is None else fl.guard(host)
+
+    def set(self, key, value, guard=None):
+        if guard is None:
+            guard = self.guard(key)
         self.send(codec.SET, changes=[(key, guard, codec.domain(key)[0], value)])
 
     def take(self):
@@ -378,6 +386,41 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(rejected(rig.run(0.1)),
                          [((codec.MIXER_PLUGIN, 2, 3, 5), codec.OUT_OF_RANGE)])
 
+    def test_a_missing_guard_is_refused(self):
+        """SA-10: guard 0 must not mean "do not check"."""
+        rig = Rig()
+        rig.fl.tracks[2].slots[4] = ["Fruity Limiter", [0.5] * 10]
+        _, messages = rig.connect()
+        # Everything that belongs to a channel is reported with a real fingerprint, also
+        # samplers, which have no plugin.
+        for key, guard in guards(messages, 0).items():
+            self.assertEqual(guard != 0, key[0] in (CHAN, STEP), key)
+        keys = [(CHAN, 0, 0, 0), (CHAN, 3, 5, 0), (STEP, 1, 0, 3), (STEP, 2, 0, 3),
+                (codec.CHANNEL_PLUGIN, 3, 0, 0), (codec.MIXER_PLUGIN, 2, 3, 4)]
+        values = [0.1, "Mine", True, True, 0.1, 0.1]
+        for key, value in zip(keys, values):
+            rig.set(key, value, guard=0)
+        self.assertEqual(rejected(rig.run(0.5)), [(k, codec.GUARD_MISMATCH) for k in keys])
+        self.assertEqual(rig.fl.channels[0].volume, 0.78125)
+        self.assertEqual(rig.fl.channels[3].params[0], 0.5)
+        rig.fl.pattern = 2
+        rig.run(0.5)
+        self.assertEqual(rig.fl.channels[0].steps.get(2, set()), set())
+        # The same edits with the right fingerprint are made.
+        for key, value in zip(keys, values):
+            rig.set(key, value)
+        self.assertEqual(rejected(rig.run(0.5)), [])
+        self.assertAlmostEqual(rig.fl.channels[0].volume, 0.1, places=5)
+        self.assertAlmostEqual(rig.fl.tracks[2].slots[4][1][3], 0.1, places=5)
+
+    def test_a_fingerprint_is_never_zero(self):
+        rig = Rig()
+        real, codec.crc32 = codec.crc32, lambda data: 0
+        try:
+            self.assertNotEqual(script._session.fl.guard(("c", 0)), 0)
+        finally:
+            codec.crc32 = real
+
     def test_missing_things_are_out_of_range(self):
         rig = Rig()
         rig.connect()
@@ -404,8 +447,9 @@ class ScriptTest(unittest.TestCase):
         rig = Rig()
         rig.connect()
         keys = [(STEP, 2 + i // 512, 0, i % 512) for i in range(ml_state.MAX_QUEUED_STEPS + 10)]
+        guard = rig.guard(keys[0])
         for start in range(0, len(keys), 100):
-            rig.send(codec.SET, changes=[(k, 0, codec.BOOL, True) for k in keys[start:start + 100]])
+            rig.send(codec.SET, changes=[(k, guard, codec.BOOL, True) for k in keys[start:start + 100]])
             script.OnIdle()
         got = rejected(rig.take() + rig.run(1.0))
         self.assertEqual(len(got), 10)
@@ -529,6 +573,29 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(rig.fl.tracks[2].volume, 0.8)
         hello, _ = rig.connect()
         self.assertEqual(hello[0][0], codec.CAPABILITIES)
+
+    def test_every_note_ends_by_itself(self):
+        """SA-11: a lost or forbidden "note off" must not leave a note sounding."""
+        rig = Rig()
+        rig.connect()
+        rig.send(codec.JAM, event=[codec.NOTE_ON, 60, 100])
+        for _ in range(28):
+            rig.run(1.0)
+            # Playing the same note again must not buy it more time.
+            rig.send(codec.JAM, event=[codec.NOTE_ON, 60, 100])
+        rig.send(codec.JAM, event=[codec.NOTE_ON, 61, 100])
+        self.assertEqual(set(script._session.held_notes), {60, 61})
+        rig.run(3.0)
+        self.assertEqual(rig.fl.notes[-1], (0, 60, 0))
+        self.assertEqual(set(script._session.held_notes), {61})
+        rig.run(28.0)
+        self.assertEqual(rig.fl.notes[-1], (0, 61, 0))
+        self.assertEqual(script._session.held_notes, {})
+        # Also while OnIdle is not called, as long as messages arrive.
+        rig.send(codec.JAM, event=[codec.NOTE_ON, 62, 100])
+        rig.fl.now += ml_state.LONGEST_NOTE + 1
+        rig.send(codec.PING, nonce=1)
+        self.assertEqual(rig.fl.notes[-1], (0, 62, 0))
 
     def test_midi_controllers_reach_a_vst(self):
         rig = Rig()
@@ -656,7 +723,7 @@ class ScriptTest(unittest.TestCase):
             value = {codec.BOOL: rng.random() < 0.5, codec.FLOAT: rng.uniform(-2, 2),
                      codec.INT: rng.randrange(-5, 2000), codec.TEXT: "n%d" % rng.randrange(9),
                      codec.COLOR: rng.randrange(1 << 24)}[kind]
-            rig.set(key, value, rng.choice((0, 0, 123)))
+            rig.set(key, value, rng.choice((None, None, 0, 123)))
             if i % 20 == 0:
                 script.OnRefresh(rng.randrange(1 << 17))
                 rig.send(codec.PING, nonce=i)

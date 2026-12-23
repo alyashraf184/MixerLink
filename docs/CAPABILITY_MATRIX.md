@@ -20,7 +20,7 @@ MixerLink greys out what is missing.
 | Action | FL Studio function | Min API | Access | Status |
 |---|---|---|---|---|
 | Play / stop | `transport.isPlaying`, `start`, `stop` | any | read, write | Verified-Against-Docs-Stub |
-| Record on/off | `transport.isRecording`, `record` (a switch: we look first) | any | read, write | Requires-Live-FL-Test: FL Studio may open a "what to record" window |
+| Record on/off | `transport.isRecording`, `record` (a switch: we look first) | any | read, write | Requires-Live-FL-Test: FL Studio may open a "what to record" window. Remote "on" is ignored by default, see below |
 | Pattern / song mode | `transport.getLoopMode`, `setLoopMode` (a switch) | any | read, write | Verified-Against-Docs-Stub |
 | Tempo | `mixer.getCurrentTempo`, `setCurrentTempo` | read any, write 38 | read, write | Requires-Live-FL-Test: unit (BPM or BPM × 1000) is detected |
 | Tempo, older versions | `general.processRECEvent(REC_Tempo, …)` | any | write | Requires-Live-FL-Test |
@@ -29,7 +29,7 @@ MixerLink greys out what is missing.
 | Mixer volume, pan | `mixer.get/setTrackVolume`, `get/setTrackPan` | any | read, write | Verified-Against-Docs-Stub |
 | Mixer mute | `mixer.isTrackMuted`, `muteTrack` | any | read, write | Verified-Against-Docs-Stub |
 | Mixer solo | `mixer.isTrackSolo`, `soloTrack` | any | read, write | Requires-Live-FL-Test: the mutes caused by a solo are not reported; check what FL restores afterwards |
-| Mixer record arm | `mixer.isTrackArmed`, `armTrack` (a switch) | any | read, write | Verified-Against-Docs-Stub |
+| Mixer record arm | `mixer.isTrackArmed`, `armTrack` (a switch) | any | read, write | Verified-Against-Docs-Stub. Remote "on" is ignored by default, see below |
 | Stereo separation | `mixer.get/setTrackStereoSep` | any | read, write | Verified-Against-Docs-Stub |
 | Mixer name, colour | `mixer.get/setTrackName`, `get/setTrackColor` | any | read, write | Verified-Against-Docs-Stub |
 | Mixer EQ, 3 bands | `mixer.get/setEqGain`, `…EqFrequency`, `…EqBandwidth` | 35 | read, write | Requires-Live-FL-Test |
@@ -45,6 +45,12 @@ MixerLink greys out what is missing.
 
 Things to know:
 
+* **Record and record arm** could switch on a microphone. So MixerLink ignores it when somebody else
+  turns Record or a track's record arm *on*, unless you allow that in the settings. Turning them
+  *off* does not need that permission. MixerLink itself decides this, not the FL Studio script.
+* **Wrong plugin check.** Every edit of a channel, a step or a plugin knob carries a fingerprint of
+  the channel type and plugin it was meant for. The script refuses an edit whose fingerprint is
+  different or missing.
 * **Steps** can only be read and written in the pattern that is open. An edit for another pattern
   waits (up to 4096 of them) and is made when somebody opens that pattern. The script watches the
   first 64 steps, or up to 256 in longer patterns.
@@ -61,7 +67,7 @@ Things to know:
 | Plugin knobs on a channel | `plugins.getParamValue`, `setParamValue` | any; 33 for hidden groups | read, write | Requires-Live-FL-Test: rounding and delay differ per plugin |
 | Plugin knobs in a mixer slot | same, with a slot number | any | read, write | Requires-Live-FL-Test |
 | Check that the same plugin is there | `plugins.isValid`, `getPluginName`, `channels.getChannelType` | any | read | Verified-Against-Docs-Stub |
-| Live notes | `channels.midiNoteOn` | any | write | Requires-Live-FL-Test |
+| Live notes | `channels.midiNoteOn` | any | write | Requires-Live-FL-Test. Every note ends by itself after 30 seconds |
 | Live MIDI controllers | `plugins.setParamValue`, numbers 4096 and up | any | write | Requires-Live-FL-Test: VSTs only |
 | Selected pattern | `patterns.patternNumber`, `jumpToPattern` | any | read, write | Verified-Against-Docs-Stub |
 | Selected channel | `channels.selectedChannel`, `selectOneChannel` | any; 33 for hidden groups | read, write | Verified-Against-Docs-Stub |

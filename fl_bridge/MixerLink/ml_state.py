@@ -44,6 +44,7 @@ MAX_MESSAGES_WAITING = 256
 MAX_DIRTY = 2048
 ECHO_WINDOW = 1.0           # seconds a control may take to reach the value we wrote
 LOAD_TIMEOUT = 60.0
+LONGEST_NOTE = 30.0         # seconds after which a live note ends by itself
 WATCHED_PLUGIN_PARAMS = 128
 PLUGIN_PIECE = 32           # plugin knobs handled per item
 WATCHED_DIRTY_CHANNELS = 8
@@ -205,7 +206,7 @@ class Session:
         self.loading_since = None
         self.sets = OrderedDict()       # key -> (guard, kind, value)
         self.later_steps = {}           # pattern -> {key: entry}, for patterns not open now
-        self.held_notes = {}            # note -> channel it was played on
+        self.held_notes = {}            # note -> (channel it was played on, first start)
         self.log_times = deque()
         self.log_seen = {}
         self.bad_frames = 0
@@ -272,6 +273,7 @@ class Session:
         except codec.CodecError:
             self.bad_frames += 1
             return
+        self._end_old_notes()
         self._handle(msg_type, fields)
         if self.linked():
             self._pump(BYTES_PER_MESSAGE)
@@ -342,6 +344,7 @@ class Session:
         if now - self.last_ping > LINK_TIMEOUT:
             self.unlink()
             return
+        self._end_old_notes()
         if self.loading_since is not None:
             if now - self.loading_since < LOAD_TIMEOUT:
                 self._pump()
@@ -449,6 +452,9 @@ class Session:
             # FL Studio can only edit steps of the open pattern.
             if not self.fl.has(caps.F_STEPS):
                 self._reject(key, codec.UNSUPPORTED)
+            elif not guard:
+                # The full check follows once the pattern is open; this can never pass it.
+                self._reject(key, codec.GUARD_MISMATCH)
             elif (key in self.later_steps.get(key[1], ())
                   or sum(map(len, self.later_steps.values())) < MAX_QUEUED_STEPS):
                 self.later_steps.setdefault(key[1], {})[key] = (guard, kind, value)
@@ -872,18 +878,16 @@ class Session:
         if not self.fl.has(caps.F_JAM):
             return
         if kind == codec.NOTE_OFF or (kind == codec.NOTE_ON and y == 0):
-            channel = self.held_notes.pop(x, None)
-            if channel is not None:
-                self.fl.note(channel, x, 0)
+            self._end_note(x)
             return
         channel = self.fl.selected_channel()
         if channel < 0:
             return
         if kind == codec.NOTE_ON:
-            old = self.held_notes.get(x)
-            if old is not None:
-                self.fl.note(old, x, 0)
-            self.held_notes[x] = channel
+            # A repeated note keeps its first start, so it cannot last for ever.
+            _, start = self.held_notes.get(x, (channel, self.clock()))
+            self._end_note(x)
+            self.held_notes[x] = (channel, start)
             self.fl.note(channel, x, y)
         elif kind == codec.CONTROL_CHANGE:
             if not self.fl.control_change(channel, x, y):
@@ -893,6 +897,16 @@ class Session:
 
     def release_notes(self):
         """No note may hang when the link ends."""
-        for note, channel in list(self.held_notes.items()):
-            self.fl.note(channel, note, 0)
-        self.held_notes.clear()
+        for note in list(self.held_notes):
+            self._end_note(note)
+
+    def _end_note(self, note):
+        held = self.held_notes.pop(note, None)
+        if held is not None:
+            self.fl.note(held[0], note, 0)
+
+    def _end_old_notes(self):
+        """The "note off" can get lost, or be forbidden after a role change."""
+        limit = self.clock() - LONGEST_NOTE
+        for note in [n for n, (_, start) in self.held_notes.items() if start <= limit]:
+            self._end_note(note)

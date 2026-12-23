@@ -410,14 +410,18 @@ class FlStudio:
         return self._quiet("", ask)
 
     def guard(self, host):
-        """Fingerprint of what sits at this place. Editing is refused when it differs."""
+        """Fingerprint of what sits at this place. Editing is refused when it differs.
+
+        A channel without a plugin has one too (its type and an empty name). The result is
+        never 0, because 0 on the wire means "no fingerprint" and is always refused.
+        """
         name = self.plugin_name(host).lower()
         if host[0] == "m":
             prefix = "fx"
         else:
             g = (True,) if self.global_index else ()
             prefix = self._quiet(0, lambda: int(self.channels.getChannelType(host[1], *g)))
-        return codec.crc32("{}|{}".format(prefix, name).encode("utf-8", "replace"))
+        return codec.crc32("{}|{}".format(prefix, name).encode("utf-8", "replace")) or 1
 
     def is_clip_channel(self, channel):
         """Audio clips (4) and automation clips (5) have no step sequencer."""
@@ -519,7 +523,7 @@ class FlStudio:
             if not self._exists(key, value):
                 return codec.OUT_OF_RANGE
             host = self.host_of(key)
-            if guard and host is not None and self.guard(host) != guard:
+            if host is not None and self.guard(host) != guard:
                 return codec.GUARD_MISMATCH
         except Exception:
             return codec.FAILED

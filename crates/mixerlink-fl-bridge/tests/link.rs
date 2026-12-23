@@ -172,6 +172,72 @@ async fn refused_edits_are_reported() {
     bridge.stop().await;
 }
 
+/// SA-10: guard 0 must not mean "do not check".
+#[tokio::test]
+async fn a_missing_guard_is_refused() {
+    let fl = FakeFl::default();
+    let (bridge, mut events) = start(&fl);
+    let state = baseline(&mut events).await;
+    let has_guard = |k: &ParamKey| matches!(k, ParamKey::Channel { .. } | ParamKey::Step { .. });
+    assert!(state.iter().any(|c| has_guard(&c.key)));
+    assert!(state.iter().all(|c| (c.guard != 0) == has_guard(&c.key)));
+    // Channel 0 is a sampler without a plugin, channel 4 holds one.
+    let keys = [
+        ParamKey::Channel {
+            channel: 0,
+            param: ChannelParam::Volume,
+        },
+        ParamKey::Plugin {
+            host: PluginHost::Channel(4),
+            param: 0,
+        },
+    ];
+    for key in keys {
+        let before = fl.value(&key);
+        bridge.set(set(key, 0.1)).await;
+        let got = wait(&mut events, |e| match e {
+            BridgeEvent::Rejected { key, reason } => Some((key, reason)),
+            BridgeEvent::Changed(_) => panic!("the edit was made"),
+            _ => None,
+        })
+        .await;
+        assert_eq!(got, (key, RejectReason::GuardMismatch));
+        assert_eq!(fl.value(&key), before);
+        let mut honest = set(key, 0.1);
+        honest[0].guard = fl.guard(&key);
+        bridge.set(honest).await;
+        wait(&mut events, |e| {
+            matches!(e, BridgeEvent::Changed(_)).then_some(())
+        })
+        .await;
+    }
+    bridge.stop().await;
+}
+
+/// SA-11: a lost or forbidden "note off" must not leave a note sounding.
+#[tokio::test]
+async fn every_note_ends_by_itself() {
+    let fl = FakeFl::default();
+    fl.set_longest_note(Duration::from_millis(400));
+    let (bridge, mut events) = start(&fl);
+    baseline(&mut events).await;
+    let note = JamEvent::NoteOn {
+        note: 60,
+        velocity: 100,
+    };
+    let started = std::time::Instant::now();
+    bridge.jam(note).await;
+    until(|| fl.held_notes() == [60]).await;
+    // Playing the same note again must not buy it more time.
+    while started.elapsed() < Duration::from_millis(300) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        bridge.jam(note).await;
+    }
+    until(|| fl.held_notes().is_empty()).await;
+    assert!(started.elapsed() < Duration::from_millis(650));
+    bridge.stop().await;
+}
+
 #[tokio::test]
 async fn a_flood_is_thinned_out_and_ends_right() {
     let fl = FakeFl::default();

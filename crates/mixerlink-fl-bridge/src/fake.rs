@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 const MAX_STALLED: usize = 4096;
 /// Like the real script: without a `Ping` for this long it stops talking.
 const LINK_TIMEOUT: Duration = Duration::from_secs(5);
+/// Like the real script: no live note lasts longer.
+const LONGEST_NOTE: Duration = Duration::from_secs(30);
 /// FL Studio stores faders as whole numbers up to 12800.
 const FADER_STEPS: f32 = 12_800.0;
 
@@ -133,7 +135,7 @@ impl Default for FakeProject {
 }
 
 impl FakeProject {
-    /// Same rule as `guard` in `ml_capabilities.py`.
+    /// Same rule as `guard` in `ml_capabilities.py`: 0 only for controls that need none.
     fn guard(&self, key: &ParamKey) -> u32 {
         let id = match *key {
             ParamKey::Channel { channel, .. }
@@ -154,7 +156,7 @@ impl FakeProject {
             },
             _ => return 0,
         };
-        crc32(id.as_bytes())
+        crc32(id.as_bytes()).max(1)
     }
 
     fn exists(&self, key: &ParamKey) -> bool {
@@ -217,7 +219,9 @@ struct State {
     skip_frames: u32,
     drop_next: u32,
     corrupt_next: u32,
-    held_notes: BTreeSet<u8>,
+    /// Note -> when it was first played.
+    held_notes: BTreeMap<u8, Instant>,
+    longest_note: Duration,
     hints: Vec<String>,
     applied: u64,
 }
@@ -262,7 +266,8 @@ impl FakeFl {
             skip_frames: 0,
             drop_next: 0,
             corrupt_next: 0,
-            held_notes: BTreeSet::new(),
+            held_notes: BTreeMap::new(),
+            longest_note: LONGEST_NOTE,
             hints: Vec::new(),
             applied: 0,
         })))
@@ -342,7 +347,9 @@ impl FakeFl {
 
     #[must_use]
     pub fn held_notes(&self) -> Vec<u8> {
-        self.lock().held_notes.iter().copied().collect()
+        let mut s = self.lock();
+        s.end_old_notes();
+        s.held_notes.keys().copied().collect()
     }
 
     #[must_use]
@@ -390,6 +397,11 @@ impl FakeFl {
                 s.receive(&bytes);
             }
         }
+    }
+
+    /// Every note ends after this time. Tests use a short one instead of 30 seconds.
+    pub fn set_longest_note(&self, limit: Duration) {
+        self.lock().longest_note = limit;
     }
 
     /// Lets `skip` frames pass, then loses `n`. Counts both directions.
@@ -440,6 +452,11 @@ impl State {
                 on_frame(&frame);
             }
         }
+    }
+
+    fn end_old_notes(&mut self) {
+        let limit = self.longest_note;
+        self.held_notes.retain(|_, start| start.elapsed() < limit);
     }
 
     fn watches(&self, key: &ParamKey) -> bool {
@@ -525,6 +542,7 @@ impl State {
         if !self.is_linked() {
             return;
         }
+        self.end_old_notes();
         match message {
             BridgeMsg::Ping { nonce } => {
                 self.last_ping = Instant::now();
@@ -549,7 +567,8 @@ impl State {
             }
             BridgeMsg::Jam(event) => match event {
                 JamEvent::NoteOn { note, velocity } if velocity > 0 => {
-                    self.held_notes.insert(note);
+                    // A repeated note keeps its first start, so it cannot last for ever.
+                    self.held_notes.entry(note).or_insert_with(Instant::now);
                 }
                 JamEvent::NoteOn { note, .. } | JamEvent::NoteOff { note } => {
                     self.held_notes.remove(&note);
@@ -565,7 +584,7 @@ impl State {
         let Change { key, guard, value } = change;
         let reason = if !self.project.exists(&key) {
             Some(RejectReason::OutOfRange)
-        } else if guard != 0 && guard != self.project.guard(&key) {
+        } else if key.has_guard() && (guard == 0 || guard != self.project.guard(&key)) {
             Some(RejectReason::GuardMismatch)
         } else {
             None
