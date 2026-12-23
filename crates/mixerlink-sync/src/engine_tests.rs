@@ -765,3 +765,150 @@ fn a_private_undo_is_not_overwritten_by_settling() {
     );
     assert_eq!(e.diverged(), 1);
 }
+
+// ---- state seen late ----------------------------------------------------------------
+
+const LATE: ParamKey = vol(9);
+fn late(v: f32, guard: u32) -> Vec<Change> {
+    vec![Change {
+        key: LATE,
+        guard,
+        value: f(v),
+    }]
+}
+
+#[test]
+fn learned_state_is_never_sent_or_shown_as_an_edit() {
+    for is_host in [false, true] {
+        let mut e = engine_with(is_host);
+        e.load_baseline(vec![ch(VOL, f(0.5))]);
+        e.local_changes(vec![ch(VOL, f(0.6))], T);
+        let mut state = late(0.3, 7);
+        state.push(ch(LATE, f(f32::NAN)));
+        state.push(ch(vol(999), f(0.1)));
+        e.learned(state, T);
+        let (out, _) = drain(&mut e, T);
+        assert_eq!(values_of(&out.sent), [f(0.6)], "the pending edit survives");
+        assert!(out.written.is_empty());
+        assert!(out.records.iter().all(|r| r.key == VOL));
+        assert_eq!(e.stats().invalid, 2);
+        let in_snapshot = e.snapshot().into_iter().find(|o| o.key == LATE);
+        assert_eq!(
+            in_snapshot.map(|o| (o.hlc.wall_ms, o.hlc.counter)),
+            is_host.then_some((1, 0))
+        );
+        // From now on it is an ordinary control.
+        e.local_changes(vec![ch(LATE, f(0.4))], T + 5_000);
+        let sent = drain(&mut e, T + 5_000).0;
+        assert_eq!(values_of(&sent.sent), [f(0.4)]);
+        assert_eq!(sent.records[0].old, Some(f(0.3)));
+    }
+}
+
+#[test]
+fn learned_again_on_the_host_beats_its_older_baseline() {
+    let mut e = engine_with(true);
+    e.load_baseline(vec![ch(LATE, f(0.5))]);
+    let old = e.snapshot().remove(0);
+    e.learned(late(0.2, 7), T);
+    let new = e.snapshot().remove(0);
+    assert!(new.hlc > old.hlc && new.value == f(0.2));
+    e.load_baseline(vec![ch(LATE, f(0.1))]);
+    assert!(e.snapshot()[0].hlc > new.hlc);
+}
+
+#[test]
+fn a_live_edit_lands_when_the_control_appears() {
+    for refused in [false, true] {
+        let mut e = engine();
+        e.remote_ops(vec![op(BOB, 1, T, LATE, f(0.8))], T);
+        poll(&mut e, T);
+        if refused {
+            e.rejected(LATE, RejectReason::OutOfRange, T + 5);
+        }
+        drain(&mut e, T + 5);
+        e.learned(late(0.3, 9), T + 9_000);
+        assert_eq!(e.next_wakeup(), Some(T + 9_000));
+        let (out, _) = drain(&mut e, T + 9_000);
+        assert_eq!(out.written[0].value, f(0.8));
+        assert!(out.sent.is_empty() && out.records.is_empty());
+        assert!(e.undo_last_remote_batch(T + 20_000));
+        assert_eq!(values(&poll(&mut e, T + 20_000).written), [f(0.3)]);
+    }
+}
+
+#[test]
+fn a_live_edit_for_something_else_at_that_place_is_not_written() {
+    let mut e = engine();
+    e.remote_ops(vec![op(BOB, 1, T, LATE, f(0.8))], T);
+    drain(&mut e, T);
+    e.learned(late(0.3, 1234), T + 9_000);
+    assert!(drain(&mut e, T + 9_000).0.written.is_empty());
+}
+
+#[test]
+fn project_values_and_unaccepted_snapshots_never_overwrite_learned_state() {
+    // (stamp of the room's value, the user's answer, is it written?)
+    let cases = [
+        (1, Some(true), false),
+        (1, Some(false), false),
+        (T, Some(true), true),
+        (T, Some(false), false),
+        (T, None, false),
+    ];
+    for (wall_ms, answer, written) in cases {
+        let mut e = engine();
+        e.snapshot_begin();
+        e.snapshot_chunk(
+            vec![
+                op(BOB, 1, 1, VOL, f(0.9)),
+                op(BOB, 1, wall_ms, LATE, f(0.8)),
+            ],
+            T,
+        );
+        assert_eq!(e.snapshot_end(T), 1);
+        if let Some(apply) = answer {
+            e.resolve_snapshot(apply, T);
+        }
+        drain(&mut e, T);
+        e.learned(late(0.3, 9), T + 9_000);
+        let out = drain(&mut e, T + 9_000).0;
+        assert_eq!(!out.written.is_empty(), written, "{wall_ms} {answer:?}");
+    }
+}
+
+#[test]
+fn an_old_edit_does_not_land_in_a_newly_loaded_project() {
+    let mut e = engine();
+    e.remote_ops(vec![op(BOB, 1, T, LATE, f(0.8))], T);
+    drain(&mut e, T);
+    assert_eq!(e.load_baseline(vec![ch(VOL, f(0.5))]), 0);
+    e.learned(late(0.3, 9), T + 9_000);
+    assert!(drain(&mut e, T + 9_000).0.written.is_empty());
+    assert_eq!(e.diverged(), 1);
+}
+
+#[test]
+fn learned_state_respects_pause_locks_and_dry_run() {
+    let lock = LockTarget::MixerTrack(9);
+    for obstacle in 0..3 {
+        let mut e = engine();
+        e.remote_ops(vec![op(BOB, 1, T, LATE, f(0.8))], T);
+        drain(&mut e, T);
+        let now = T + 9_000;
+        let set = |e: &mut SyncEngine, on| match obstacle {
+            0 => e.set_paused(on, now),
+            1 => e.set_lock(lock, on),
+            _ => e.set_dry_run(on),
+        };
+        set(&mut e, true);
+        e.learned(late(0.3, 9), now);
+        let out = drain(&mut e, now).0;
+        assert!(
+            out.written.is_empty() && out.records.is_empty(),
+            "{obstacle}"
+        );
+        set(&mut e, false);
+        assert_eq!(values(&poll(&mut e, now).written), [f(0.8)], "{obstacle}");
+    }
+}

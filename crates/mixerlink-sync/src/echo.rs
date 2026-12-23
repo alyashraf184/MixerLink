@@ -162,6 +162,14 @@ impl EchoFilter {
         }
     }
 
+    /// FL Studio showed its state without anybody having edited it. Echoes of writes that
+    /// are still on their way remain expected.
+    pub fn on_state(&mut self, value: ParamValue) {
+        self.reported = Some(value.clone());
+        self.before = Some(value);
+        self.wrote_since_report = false;
+    }
+
     /// The last report, if any.
     pub fn reported(&self) -> Option<&ParamValue> {
         self.reported.as_ref()

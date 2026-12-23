@@ -29,6 +29,11 @@
 //! **Locks, dry-run, Inspector, switched-off groups.** Remote edits are always recorded but
 //! not written. When the obstacle goes away, the room's *current* value is written once.
 //!
+//! **State seen late.** FL Studio reports some controls only later, e.g. when a pattern is
+//! opened for the first time. That is state, not an edit ([`SyncEngine::learned`]): it is
+//! never sent. A live edit that was meant for such a control is written now; a value that
+//! only came from somebody's project never overwrites the local one.
+//!
 //! **Not allowed to send.** Local edits stay local: this FL Studio then differs from the
 //! room ([`SyncEngine::diverged`]) until somebody edits that control, or the app calls
 //! `resolve_snapshot(true)` to take over the room's values. They are not sent later.

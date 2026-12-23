@@ -60,6 +60,8 @@ enum Cause {
     /// FL Studio ended up on another value than intended; see `echo.rs`.
     Settle,
     Snapshot,
+    /// A live edit from earlier, for a control FL Studio has only just shown.
+    CatchUp,
     Live,
 }
 
@@ -251,7 +253,9 @@ impl SyncEngine {
             cell.mine = None;
             cell.daw = None;
             cell.echo = EchoFilter::default();
-            let old_baseline = |r: &Register| r.origin == me && r.hlc.wall_ms <= 1;
+            // It may be another project now, so old edits need the user's consent again.
+            cell.wanted = false;
+            let old_baseline = |r: &Register| r.origin == me && r.is_baseline();
             if self.cfg.is_host && cell.room.as_ref().is_some_and(old_baseline) {
                 cell.room = None;
             }
@@ -299,6 +303,68 @@ impl SyncEngine {
             };
         }
         differing
+    }
+
+    /// State FL Studio reported for the first time after the baseline: a pattern opened for
+    /// the first time, a new or moved channel, plugin knobs. Not an edit: it is never
+    /// broadcast and makes no activity record, and it changes nothing else we remember.
+    ///
+    /// * No room value: on the host it joins the baseline, so later snapshots contain it.
+    /// * The room holds a live edit (or a real edit from a snapshot the user took over):
+    ///   it could not land before, so it is written now. Pause, locks, dry-run and groups
+    ///   hold it back like any remote edit, and it can be undone.
+    /// * The room only holds somebody's project value, or a snapshot value the user has not
+    ///   accepted: the local value stays. [`diverged`](Self::diverged) counts it.
+    pub fn learned(&mut self, state: Vec<Change>, now_ms: u64) {
+        self.time.advance(now_ms);
+        let me = self.cfg.me;
+        let mut replaced_baseline = false;
+        self.baselines = self.baselines.max(1);
+        for Change { key, guard, value } in state {
+            let Ok(value) = key.sanitize(value) else {
+                self.stats.invalid += 1;
+                continue;
+            };
+            if !self.has_room_for(&key) {
+                continue;
+            }
+            let cell = self.cells.entry(key).or_default();
+            cell.echo.on_state(value.clone());
+            cell.daw = Some(value.clone());
+            if self.cfg.is_host {
+                let outdated = cell.room.as_ref().is_some_and(|r| {
+                    r.origin == me && r.is_baseline() && (r.value != value || r.guard != guard)
+                });
+                if cell.room.is_none() || outdated {
+                    // Same stamp must mean same value, so a changed one needs a higher stamp.
+                    let step = u32::from(!outdated);
+                    replaced_baseline |= outdated;
+                    cell.room = Some(Register {
+                        hlc: Hlc {
+                            wall_ms: 1,
+                            counter: self.baselines.saturating_sub(step),
+                        },
+                        origin: me,
+                        seq: 1,
+                        value,
+                        guard,
+                    });
+                }
+            }
+            // With another guard something else sits there now, e.g. after moving a channel.
+            // FL Studio would refuse the write.
+            let fits = cell
+                .room
+                .as_ref()
+                .is_some_and(|r| r.guard == 0 || r.guard == guard);
+            if cell.wanted && fits && cell.differs(&key) {
+                let cause = self.to_write.entry(key).or_insert(Cause::CatchUp);
+                *cause = (*cause).max(Cause::CatchUp);
+            }
+        }
+        if replaced_baseline {
+            self.baselines = self.baselines.saturating_add(1);
+        }
     }
 
     /// What FL Studio reported: edits made by the user, and echoes of our own writes.
@@ -409,7 +475,7 @@ impl SyncEngine {
                 self.seen.clear();
             }
             self.seen.insert(op.id.origin, op.id.seq);
-            if self.merge_remote(op.key, register) {
+            if self.merge_remote(op.key, register, true) {
                 self.to_write.insert(op.key, Cause::Live);
             }
             accepted.push(op);
@@ -438,13 +504,18 @@ impl SyncEngine {
     }
 
     /// Returns whether FL Studio should now show the room's value.
-    fn merge_remote(&mut self, key: ParamKey, register: Register) -> bool {
+    fn merge_remote(&mut self, key: ParamKey, register: Register, live: bool) -> bool {
         let cell = self.cells.entry(key).or_default();
         if cell.mine.as_ref().is_some_and(|m| m.beats(&register)) {
-            merge(&mut cell.room, register);
+            if merge(&mut cell.room, register) {
+                cell.wanted = live;
+            }
             return false;
         }
         let won = merge(&mut cell.room, register);
+        if won {
+            cell.wanted = live;
+        }
         if won && cell.mine.take().is_some() {
             self.outbox.cancel(&key);
         }
@@ -481,7 +552,7 @@ impl SyncEngine {
                 // We were in this room before a restart; continue our numbering.
                 self.seq = self.seq.max(op.id.seq);
             }
-            self.merge_remote(op.key, register);
+            self.merge_remote(op.key, register, false);
         }
     }
 
@@ -507,7 +578,8 @@ impl SyncEngine {
     pub fn resolve_snapshot(&mut self, apply: bool, now_ms: u64) {
         self.time.advance(now_ms);
         if apply {
-            for (key, cell) in &self.cells {
+            for (key, cell) in &mut self.cells {
+                cell.wanted |= cell.room_was_edited();
                 if cell.differs(key) {
                     let cause = self.to_write.entry(*key).or_insert(Cause::Snapshot);
                     *cause = (*cause).max(Cause::Snapshot);
@@ -531,7 +603,7 @@ impl SyncEngine {
             .filter(|(key, cell)| {
                 cell.differs(key)
                     && !matches!(self.block(key), Some(Block::Group | Block::Lock))
-                    && self.to_write.get(key) != Some(&Cause::Live)
+                    && self.to_write.get(key).is_none_or(|c| *c < Cause::CatchUp)
             })
             .count()
     }
@@ -834,6 +906,7 @@ impl SyncEngine {
             mine.seq = self.seq;
             let op = mine.to_op(key);
             cell.room = Some(mine);
+            cell.wanted = true;
             cell.last_sent = Some(now);
             self.budget.take();
 

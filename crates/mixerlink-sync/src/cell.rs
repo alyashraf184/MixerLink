@@ -40,6 +40,11 @@ impl Register {
         }
     }
 
+    /// Baselines are stamped `(1, n)`, far below any real edit.
+    pub fn is_baseline(&self) -> bool {
+        self.hlc.wall_ms <= 1
+    }
+
     pub fn beats(&self, other: &Self) -> bool {
         (self.hlc, self.origin) > (other.hlc, other.origin)
     }
@@ -58,6 +63,9 @@ pub(crate) fn merge(slot: &mut Option<Register>, new: Register) -> bool {
 pub(crate) struct Cell {
     /// The value the room agrees on.
     pub room: Option<Register>,
+    /// `room` was edited live, or the user agreed to take it over, so it belongs in the local
+    /// FL Studio even if the control only shows up there later.
+    pub wanted: bool,
     /// A local edit that has not been sent yet. Always beats `room`.
     pub mine: Option<Register>,
     /// What we believe the local FL Studio shows.
@@ -75,6 +83,11 @@ impl Cell {
             (None, Some(room), Some(daw)) => !key.same_value(&room.value, daw),
             _ => false,
         }
+    }
+
+    /// The room's value is a real edit, not just what the host's project contained.
+    pub fn room_was_edited(&self) -> bool {
+        self.room.as_ref().is_some_and(|r| !r.is_baseline())
     }
 }
 

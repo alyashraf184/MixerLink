@@ -6,7 +6,7 @@ use mixerlink_proto::PeerId;
 use mixerlink_proto::bridge::Change;
 use mixerlink_proto::daw::{LockTarget, MixerParam, ParamKey, ParamValue};
 use mixerlink_proto::sync_msg::SyncOp;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const T: u64 = 1_800_000_000_000;
 const WINDOW: u64 = 400;
@@ -46,7 +46,11 @@ struct FakeDaw {
     values: BTreeMap<ParamKey, ParamValue>,
     reported: BTreeMap<ParamKey, ParamValue>,
     incoming: VecDeque<(u64, Change)>,
-    outgoing: VecDeque<(u64, Change)>,
+    /// `true` = state shown for the first time, not an edit.
+    outgoing: VecDeque<(u64, Change, bool)>,
+    /// Not visible to the script yet, like steps of a pattern nobody opened. Writes to
+    /// these are lost without a word.
+    hidden: BTreeSet<ParamKey>,
     look_every: u64,
 }
 
@@ -62,28 +66,30 @@ impl FakeDaw {
         self.values.insert(key, v);
     }
     /// Returns the reports that reach MixerLink now.
-    fn run(&mut self, now: u64, delay: u64) -> Vec<Change> {
+    fn run(&mut self, now: u64, delay: u64) -> Vec<(Change, bool)> {
         while self.incoming.front().is_some_and(|(at, _)| *at <= now) {
-            if let Some((_, c)) = self.incoming.pop_front() {
+            if let Some((_, c)) = self.incoming.pop_front()
+                && !self.hidden.contains(&c.key)
+            {
                 self.set(c.key, c.value);
             }
         }
         if now.is_multiple_of(self.look_every) {
             for (key, v) in &self.values {
-                if self.reported.get(key) != Some(v) {
-                    self.reported.insert(*key, v.clone());
+                if !self.hidden.contains(key) && self.reported.get(key) != Some(v) {
+                    let first = self.reported.insert(*key, v.clone()).is_none();
                     let c = Change {
                         key: *key,
                         guard: 1,
                         value: v.clone(),
                     };
-                    self.outgoing.push_back((now + delay, c));
+                    self.outgoing.push_back((now + delay, c, first));
                 }
             }
         }
         let mut out = Vec::new();
-        while self.outgoing.front().is_some_and(|(at, _)| *at <= now) {
-            out.extend(self.outgoing.pop_front().map(|(_, c)| c));
+        while self.outgoing.front().is_some_and(|(at, ..)| *at <= now) {
+            out.extend(self.outgoing.pop_front().map(|(_, c, first)| (c, first)));
         }
         out
     }
@@ -124,6 +130,7 @@ impl World {
                     reported: BTreeMap::new(),
                     incoming: VecDeque::new(),
                     outgoing: VecDeque::new(),
+                    hidden: BTreeSet::new(),
                     look_every: 5 + 5 * rng.below(6),
                 };
                 for key in keys() {
@@ -156,6 +163,23 @@ impl World {
             now: 0,
             messages: 0,
         }
+    }
+
+    /// Reloads the project of `i` with some controls not visible yet.
+    fn hide_some(&mut self, i: usize) {
+        let hidden: BTreeSet<ParamKey> = keys()
+            .into_iter()
+            .filter(|_| self.rng.below(2) == 0)
+            .collect();
+        let Peer { daw, engine, .. } = &mut self.peers[i];
+        daw.reported.retain(|k, _| !hidden.contains(k));
+        daw.hidden = hidden;
+        let state = daw.reported.iter().map(|(k, v)| Change {
+            key: *k,
+            guard: 1,
+            value: v.clone(),
+        });
+        engine.load_baseline(state.collect());
     }
 
     fn clock(&self, i: usize) -> u64 {
@@ -227,8 +251,12 @@ impl World {
             let delay = 1 + self.rng.below(60);
             let p = &mut self.peers[i];
             let reports = p.daw.run(self.now, delay);
-            if !reports.is_empty() {
-                p.engine.local_changes(reports, clock);
+            for (change, first) in reports {
+                if first {
+                    p.engine.learned(vec![change], clock);
+                } else {
+                    p.engine.local_changes(vec![change], clock);
+                }
             }
             if p.engine.next_wakeup().is_none_or(|at| at > clock) {
                 continue;
@@ -273,7 +301,12 @@ impl World {
                 } else {
                     ParamValue::Bool(self.rng.below(2) == 0)
                 };
-                self.peers[i].daw.set(key, v);
+                if !self.peers[i].daw.hidden.contains(&key) {
+                    self.peers[i].daw.set(key, v);
+                } else if self.rng.below(40) == 0 {
+                    // Opened rarely, so that edits do get lost before.
+                    self.peers[i].daw.hidden.remove(&key);
+                }
             }
             self.step();
         }
@@ -401,6 +434,35 @@ fn random_pauses_locks_and_restarts_still_converge() {
             let clock = w.clock(i);
             w.peers[i].engine.set_paused(false, clock);
             w.peers[i].engine.set_lock(lock, false);
+        }
+        w.settle();
+        w.assert_converged(seed, 0.011);
+    }
+}
+
+#[test]
+fn controls_that_appear_late_still_converge() {
+    for seed in 500..540 {
+        let mut w = World::new(4, seed, &[0.001, 1.0 / 128.0]);
+        for i in 0..4 {
+            w.hide_some(i);
+        }
+        for round in 0..6 {
+            w.everybody_moves(60, false);
+            let i = w.rng.below(4) as usize;
+            let clock = w.clock(i);
+            match w.rng.below(3) {
+                0 => w.restart(i.max(1)),
+                n => w.peers[i].engine.set_paused(n == 1 && round < 5, clock),
+            }
+        }
+        for i in 0..4 {
+            let clock = w.clock(i);
+            w.peers[i].engine.set_paused(false, clock);
+        }
+        w.settle();
+        for p in &mut w.peers {
+            p.daw.hidden.clear();
         }
         w.settle();
         w.assert_converged(seed, 0.011);

@@ -143,6 +143,7 @@ impl SyncEngine {
     pub fn set_lock(&mut self, target: LockTarget, locked: bool);
     /// State FL Studio reported after connecting or loading a project. Never broadcast.
     pub fn load_baseline(&mut self, state: Vec<Change>);
+    pub fn learned(&mut self, state: Vec<Change>, now_ms: u64); // first-seen state, never broadcast
     pub fn local_changes(&mut self, changes: Vec<Change>, now_ms: u64);
     /// Ops that `net` has already authenticated.
     pub fn remote_ops(&mut self, ops: Vec<SyncOp>, now_ms: u64);
