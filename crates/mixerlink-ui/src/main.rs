@@ -8,6 +8,7 @@
 use anyhow::{Context, Result, bail};
 use mixerlink_app::api::Backend;
 use mixerlink_app::demo::DemoBackend;
+use mixerlink_app::{Engine, EngineOptions};
 use mixerlink_ui::Options;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -39,9 +40,10 @@ fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Argument
     Ok(Arguments { demo, options })
 }
 
-/// The one place where the real engine will be started.
+/// The one place where the real engine is started.
 fn real_backend() -> Result<Arc<dyn Backend>> {
-    bail!("The engine is not linked into this build yet.")
+    let engine = Engine::start(EngineOptions::from_env()?)?;
+    Ok(Arc::new(engine))
 }
 
 fn main() -> Result<()> {
