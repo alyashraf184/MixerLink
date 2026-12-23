@@ -77,6 +77,7 @@ try {
     $summary = New-Object System.Text.StringBuilder
     $texts = New-Object System.Text.StringBuilder
     $withoutText = @()
+    $commonUsed = @{}
     [void]$summary.AppendLine("Libraries inside MixerLink $(Get-ProjectVersion) and their licences`r`n")
     [void]$texts.AppendLine("MixerLink contains the libraries below. Their licence texts follow.`r`n")
     foreach ($key in ($libraries.Keys | Sort-Object)) {
@@ -87,15 +88,34 @@ try {
             $folder = Join-Path $source $key.Replace(' ', '-')
             if (Test-Path -LiteralPath $folder) {
                 $files = @(Get-ChildItem -LiteralPath $folder -File | Where-Object { $_.Name -match '^(LICEN[SC]E|COPYING|NOTICE|UNLICENSE)' -and $_.Length -lt 1MB } | Sort-Object Name)
+                # Fonts carry their licences beside them, and some libraries use a folder.
+                foreach ($part in @('LICENSES', 'fonts')) {
+                    $inside = Join-Path $folder $part
+                    if (Test-Path -LiteralPath $inside) {
+                        $files += @(Get-ChildItem -LiteralPath $inside -File -Filter '*.txt' | Where-Object { $_.Length -lt 1MB } | Sort-Object Name)
+                    }
+                }
                 break
             }
         }
         [void]$texts.AppendLine(('=' * 78)).AppendLine("$key ($licence)").AppendLine(('=' * 78))
-        if ($files.Count -eq 0) {
-            $withoutText += $key
-            [void]$texts.AppendLine("The library ships no licence file. Stated licence: $licence`r`n")
+        # These two licences read the same for everybody, so the common text is the right one.
+        # Where a library offers a choice, MixerLink uses it under the Apache licence.
+        $common = if ($licence -match 'Apache-2\.0') { 'Apache-2.0' } elseif ($licence -match 'BSL-1\.0') { 'BSL-1.0' }
+        if (-not ($files | Where-Object { $_.Directory.Name -ne 'fonts' })) {
+            if ($common) {
+                [void]$texts.AppendLine("Used under the licence $common. Its text is at the end of this file.`r`n")
+                $commonUsed[$common] = $true
+            } else {
+                $withoutText += $key
+                [void]$texts.AppendLine("The library ships no licence file. Stated licence: $licence`r`n")
+            }
         }
         foreach ($file in $files) { [void]$texts.AppendLine([IO.File]::ReadAllText($file.FullName)).AppendLine() }
+    }
+    foreach ($name in ($commonUsed.Keys | Sort-Object)) {
+        [void]$texts.AppendLine(('=' * 78)).AppendLine("Text of the licence $name").AppendLine(('=' * 78))
+        [void]$texts.AppendLine([IO.File]::ReadAllText((Join-Path $PSScriptRoot "licences\$name.txt")))
     }
     Write-Utf8File (Join-Path $dist 'LICENSES-summary.txt') $summary.ToString()
     Write-Utf8File (Join-Path $dist 'THIRD_PARTY_LICENSES.txt') $texts.ToString()
