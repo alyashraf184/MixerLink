@@ -7,13 +7,16 @@ all-features = false
 version = 2
 yanked = "deny"
 unmaintained = "workspace"
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "only affects nightly Rust builds; see docs/ADR/0010" },
+]
 
 [licenses]
 version = 2
 allow = [
     "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
-    "ISC", "Zlib", "Unicode-3.0", "CC0-1.0", "BSL-1.0", "0BSD", "MPL-2.0", "OFL-1.1",
-    "Ubuntu-font-1.0", "CDLA-Permissive-2.0",
+    "ISC", "Zlib", "Unicode-3.0", "CC0-1.0", "0BSD", "MPL-2.0", "OFL-1.1",
+    "Ubuntu-font-1.0",
 ]
 confidence-threshold = 0.9
 [licenses.private]
