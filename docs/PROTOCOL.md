@@ -144,5 +144,8 @@ stateDiagram-v2
 
 MixerLink sends `Hello` once a second until `Capabilities` arrives, then `Configure` and
 `RequestState`. The script answers `StateBegin`, `Changed`..., `StateEnd` (the baseline).
+Values the script sees for the first time later (a pattern opened for the first time, a new
+channel) come in the same kind of section, marked by an empty `Changed` right after
+`StateBegin`. They are state, not edits, and are never sent to other people.
 `Ping` every second keeps the link alive. The script itself opens nothing: no sockets, no
 threads, no files.

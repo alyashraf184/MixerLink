@@ -16,7 +16,10 @@ thiserror.workspace = true
 tracing.workspace = true
 tokio.workspace = true
 midir.workspace = true
+time.workspace = true
+ring.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-serde_json.workspace = true
+tempfile.workspace = true
