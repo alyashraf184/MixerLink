@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.ico binary
+*.bin binary
+# fixtures are compared byte for byte
+tests/fixtures/** -text

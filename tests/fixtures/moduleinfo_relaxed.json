@@ -1,0 +1,31 @@
+{
+  // Made up for tests. Same quirks as the files real plugins ship: trailing commas, comments.
+  "Name": "Test Module",
+  "Version": "1.4.0",
+  "Factory Info": {
+    "Vendor": "Example Audio",
+    "Flags": { "Unicode": true, },
+  },
+  /* "Classes": [ */
+  "Classes": [
+    {
+      "CID": "0123456789abcdef0123456789abcdef",
+      "Category": "Audio Module Class",
+      "Name": "Test, Synth // not a comment ,]",
+      "Version": "1.4.2",
+      "Sub Categories": ["Instrument", "Synth",],
+    },
+    {
+      "CID": "not a class id",
+      "Category": "Audio Module Class",
+      "Name": "Test Effect",
+      "Vendor": "Example \"FX\" Audio",
+      "Sub Categories": ["Fx"],
+    },
+    {
+      "CID": "FEDCBA9876543210FEDCBA9876543210",
+      "Category": "Component Controller Class",
+      "Name": "Test Synth Controller",
+    },
+  ],
+}

@@ -1,130 +1,141 @@
 # MixerLink
 
-MixerLink is a Windows desktop companion for collaborative FL Studio sessions. It lets producers join a shared room, compare their local setups, and synchronize supported FL Studio actions over a local network.
+MixerLink lets FL Studio users on the same local network work together. It is a Windows program that runs next to FL Studio.
+Join a room, and faders, knobs and steps that one person changes also change for the others. You can also compare
+plugins and send each other project files.
 
-> MixerLink is currently a LAN prototype. It does not yet provide hosted internet sessions, audio streaming, full project synchronization, or plugin-state replication.
+It is an independent project. **It is not affiliated with or endorsed by Image-Line**, the maker of FL Studio.
 
-## What It Does
+## Status
 
-- Creates and joins sessions using six-digit room codes.
-- Shows connected collaborators and room activity.
-- Detects FL Studio installations, versions, projects, plugin folders, and common plugin formats.
-- Compares plugin availability, versions, and formats between collaborators.
-- Launches FL Studio and opens detected `.flp` projects.
-- Synchronizes play, stop, and tempo changes between supported FL Studio instances.
-- Synchronizes existing Channel Rack controls and 16-step sequences in both directions.
-- Synchronizes normalized parameters for an allowlisted catalog of FL Studio generators.
-- Installs and monitors the bundled FL Studio MIDI bridge script.
+**Version 0.1.0, in development. There is no release yet.** This is a rewrite in Rust of an older Electron prototype.
 
-## How It Works
+* This README describes what version 0.1.0 is designed to do. It does not say that every part is finished.
+* Automated tests use a simulated FL Studio. Most live actions were also tried by hand in one real version, 24.1.2. The
+  [capability matrix](docs/CAPABILITY_MATRIX.md) says which. Two PCs with two real FL Studios have not been tried yet.
+* No outside security expert has reviewed it. Use it only with people you trust, on your own network, and work on a copy of your project.
 
-Each desktop app starts an embedded WebSocket relay on port `4317`. One producer hosts the room and shares the LAN relay address shown in MixerLink. Other producers connect to that address and enter the room code.
+## What it does
 
-MixerLink exchanges structured room state through the relay:
+| | |
+|---|---|
+| **Live session** | Mixer, Channel Rack, steps, tempo, transport and plugin knobs follow each other. The last move wins. |
+| **Setup match** | Shows which FL Studio versions and plugins are missing or different. It never starts a plugin. |
+| **Files** | Offer a project or samples. Others get them only after they accept. Nothing is overwritten or opened by itself. |
+| **Safety** | Roles, approval by the host, pause, dry run, locks and undo. |
 
-- collaborator presence
-- compatibility snapshots
-- activity events
-- transport and tempo operations
+It does **not** send audio, edit the piano roll live, or work over the internet. FL Studio does not let scripts change notes or playlist
+clips, so those travel as project files. The [user guide](docs/USER_GUIDE.md#what-works-live-and-what-does-not) has the full list.
 
-The FL Studio bridge is a Python MIDI script. MixerLink sends play, stop, and tempo commands through a virtual MIDI port named `MixerLink`. Rich Channel Rack operations use a local JSON bridge on port `4318`, with a file fallback under FL Studio's settings folder. The script applies remote commands in FL Studio and reports local changes back to the room.
+## Screenshots
 
-## Requirements
+The people, plugins and files in these pictures are made up (demo mode).
 
-- Windows
-- Node.js 20 or newer for development
-- FL Studio for bridge features
-- A bidirectional virtual MIDI port named `MixerLink`
+| | |
+|---|---|
+| ![Home page](docs/screenshots/home.png) | ![Setup match page](docs/screenshots/setup-match.png) |
+| ![Live session page](docs/screenshots/live.png) | ![Files page](docs/screenshots/files.png) |
+| ![FL Studio link page](docs/screenshots/fl-studio.png) | ![Settings page](docs/screenshots/settings.png) |
 
-Both collaborators must be able to reach the host on TCP port `4317`. Windows Firewall may need to allow MixerLink on private networks.
+## How it works
 
-## Getting Started
+```mermaid
+flowchart LR
+  subgraph A["Computer A, host"]
+    FA["FL Studio<br/>+ small script"] <-- "virtual MIDI cable" --> MA["MixerLink"]
+  end
+  subgraph B["Computer B"]
+    MB["MixerLink"] <-- "virtual MIDI cable" --> FB["FL Studio<br/>+ small script"]
+  end
+  subgraph C["Computer C"]
+    MC["MixerLink"] <-- "virtual MIDI cable" --> FC["FL Studio<br/>+ small script"]
+  end
+  MA <== "encrypted local network" ==> MB
+  MA <== "encrypted local network" ==> MC
+```
 
-Install dependencies:
+A small Python script inside FL Studio notices when you move a control. It tells MixerLink through a virtual MIDI cable (a MIDI
+connection that exists only in software). MixerLink sends the change to the host, and the host passes it on. More in
+[ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Start from source
+
+You need 64-bit Windows 10 or 11, [Git](https://git-scm.com), [Rust](https://rustup.rs) and the Microsoft C++ build tools.
 
 ```powershell
-npm.cmd install
+git clone https://github.com/alyashraf184/MixerLink.git
+cd MixerLink
+powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1   # says what is missing, installs nothing
+cargo run --release -p mixerlink-ui
 ```
 
-Run the desktop app in development:
+The first build downloads and compiles the libraries, so it takes a while.
+
+### Try the demo
+
+The demo needs no FL Studio, no loopMIDI and no second computer:
 
 ```powershell
-npm.cmd run desktop
+cargo run --release -p mixerlink-ui -- --demo
 ```
 
-Build the unpacked Windows desktop app:
+### Use it with FL Studio
+
+Follow [SETUP_WINDOWS.md](docs/SETUP_WINDOWS.md) (loopMIDI, the script, FL Studio's MIDI settings, the firewall), then the
+[user guide](docs/USER_GUIDE.md).
+
+## Security in short
+
+* Traffic is always encrypted (TLS 1.3). A room needs a random code **and** the host's approval.
+* Data from others is checked for size, type and range before use. Received files can only land in one folder.
+* **You must trust the host.** All traffic passes through the host's computer.
+* **Project files contain folder names**, often with your Windows user name. MixerLink does not remove them.
+* **Received projects are untrusted.** FL Studio and your plugins read what is inside.
+* The programs are not signed, and the library behind the room code (`spake2`) has not been audited.
+
+Details: [threat model](docs/THREAT_MODEL.md), [input checks](docs/INPUT_VALIDATION.md). Found a hole? See [SECURITY.md](SECURITY.md).
+
+## Limitations
+
+* Windows only, at most 8 people, one local network.
+* Needs [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html), a separate program. Its free licence is for private use; check its terms.
+* Everybody needs the same project open, and their own FL Studio and plugins.
+* What can be synchronised depends on your FL Studio version.
+* If the host leaves, the room ends.
+
+## Repo map
+
+| Path | What is inside |
+|---|---|
+| `crates/mixerlink-proto` | Message types and all size limits |
+| `crates/mixerlink-crypto` | Device key, certificates, room code proof |
+| `crates/mixerlink-net` | Rooms, joining, discovery, rate limits |
+| `crates/mixerlink-sync` | Decides which edit wins, prevents echoes |
+| `crates/mixerlink-fl-bridge` | Talks to the FL Studio script over MIDI |
+| `crates/mixerlink-scanner` | Finds plugins and compares setups |
+| `crates/mixerlink-assets` | Safe file transfer |
+| `crates/mixerlink-store` | Settings, database, backups |
+| `crates/mixerlink-app` | The engine that connects all parts |
+| `crates/mixerlink-ui`, `mixerlink-cli` | The window and the command line |
+| `crates/mixerlink-sim` | Simulated peers, bad networks, fuzzing |
+| `fl_bridge/` | The Python script that runs inside FL Studio, and its tests |
+| `scripts/` | Setup, checks and release scripts for PowerShell |
+| `docs/` | Guides, protocol, threat model, decisions (`docs/ADR`) |
+
+## Development checks
 
 ```powershell
-npm.cmd run desktop:dist
+.\scripts\run_checks.ps1                 # everything: format, lint, tests, licences, known holes
+.\scripts\run_checks.ps1 -Only fmt,clippy
+.\scripts\run_sim_lan.ps1 -Peers 4 -Chaos  # a pretend room with a bad network
+.\scripts\run_fuzz.ps1 -Seconds 300      # floods the decoders with broken input
+.\scripts\build_release.ps1              # zip and checksums in dist\
 ```
 
-The packaged application is written to:
+If Windows refuses to run scripts, put `powershell -ExecutionPolicy Bypass -File` in front. Every script explains itself:
+`Get-Help .\scripts\run_checks.ps1 -Full`. GitHub runs the same checks on every push and pull request.
 
-```text
-apps/desktop/release/win-unpacked/
-```
+## Licence
 
-## Connecting Two Computers
-
-1. Start MixerLink on both computers.
-2. On the host, create a session and copy one of the displayed LAN relay addresses.
-3. On the second computer, replace the default relay address with the host address.
-4. Enter the host's six-digit room code.
-5. Run and share compatibility scans.
-6. Configure the `MixerLink` virtual MIDI port in FL Studio to enable transport and tempo sync.
-
-MixerLink automatically copies its bridge script to:
-
-```text
-Documents/Image-Line/FL Studio/Settings/Hardware/MixerLink/
-```
-
-After the first install or an update, restart FL Studio and select **MixerLink Bridge** in FL Studio's MIDI settings.
-
-## Repository Layout
-
-```text
-apps/
-  desktop/   Electron and React desktop app, embedded relay, and FL bridge.
-  server/    Standalone WebSocket session relay.
-
-packages/
-  shared/    Shared session models and compatibility comparison helpers.
-  scanner/   Local FL Studio, plugin, and project detection.
-  protocol/  Client/server realtime message contracts.
-
-docs/
-  product-plan.md
-  architecture.md
-  fl-bridge-research.md
-```
-
-## Current Scope and Next Steps
-
-The current bridge supports:
-
-- transport play
-- transport stop
-- tempo changes from 20 to 300 BPM
-- existing Channel Rack channel names, colors, mute, solo, volume, pan, pitch, selection, and mixer routing
-- the first 16 Step Sequencer steps for each existing channel
-- the first 24 normalized parameters for allowlisted native generators: 3x Osc, FLEX, FL Keys, FPC, Fruity DX10, Fruity Granulizer, Fruity Slicer, MiniSynth, and Sytrus
-
-Channel operations use the channel index plus the expected plugin name as a safety check. Both projects should begin with equivalent Channel Rack layouts. MixerLink does not yet create, delete, or reorder channels, and it cannot load arbitrary plugins or samples through FL Studio's public MIDI scripting API.
-
-The next priorities are:
-
-1. Validate transport and Channel Rack synchronization across two physical computers.
-2. Add explicit project templates/adapters for creating supported plugin and sample-library layouts.
-3. Make virtual MIDI setup and bridge diagnostics easier.
-4. Improve relay reconnect, firewall, conflict, and error handling.
-5. Add a hosted relay option for internet sessions.
-
-## Development Checks
-
-```powershell
-npm.cmd run typecheck
-npm.cmd run build
-```
-
-See [the product plan](docs/product-plan.md), [architecture notes](docs/architecture.md), and [FL bridge research](docs/fl-bridge-research.md) for more background.
+**No licence has been chosen yet.** Until there is one, normal copyright applies: you may read the code here, but you have no
+general permission to copy, change or redistribute it. The libraries MixerLink uses keep their own licences.

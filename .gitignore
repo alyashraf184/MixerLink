@@ -1,24 +1,20 @@
-node_modules/
-dist/
-build/
-release/
-.turbo/
-.vite/
-.env
-.env.*
-*.log
-*.tsbuildinfo
-*.asar
-*.exe
-
-# Desktop build artifacts
-apps/**/dist/
-apps/**/release/
-packages/**/dist/
-src-tauri/target/
-
-# OS/editor noise
-.DS_Store
-Thumbs.db
+/target/
+/target-*/
+/dist/
+*.part
+__pycache__/
+*.pyc
 .idea/
 .vscode/
+*.pdb
+*.log
+# never commit secrets or certificates
+*.pfx
+*.p12
+*.pem
+*.key
+.env
+.env.*
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/

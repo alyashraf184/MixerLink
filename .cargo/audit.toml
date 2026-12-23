@@ -1,0 +1,3 @@
+# One entry per accepted advisory, each explained in docs/ADR.
+[advisories]
+ignore = ["RUSTSEC-2026-0620"] # docs/ADR/0010: only affects nightly builds

@@ -1,0 +1,130 @@
+[package]
+name = "mixerlink-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+mixerlink-proto = { path = "../crates/mixerlink-proto" }
+mixerlink-scanner = { path = "../crates/mixerlink-scanner" }
+serde = "1"
+serde_json = "1"
+
+# Its own workspace, so that the normal build never needs the nightly compiler.
+[workspace]
+
+[[bin]]
+name = "handshake"
+path = "fuzz_targets/handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "control"
+path = "fuzz_targets/control.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sync"
+path = "fuzz_targets/sync.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest"
+path = "fuzz_targets/manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bulk"
+path = "fuzz_targets/bulk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sysex_frame"
+path = "fuzz_targets/sysex_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sysex_stream"
+path = "fuzz_targets/sysex_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bridge_body"
+path = "fuzz_targets/bridge_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "invite"
+path = "fuzz_targets/invite.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "invite_body"
+path = "fuzz_targets/invite_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "path"
+path = "fuzz_targets/path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flp"
+path = "fuzz_targets/flp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nfo"
+path = "fuzz_targets/nfo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "moduleinfo"
+path = "fuzz_targets/moduleinfo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pe"
+path = "fuzz_targets/pe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest_json"
+path = "fuzz_targets/manifest_json.rs"
+test = false
+doc = false
+bench = false
