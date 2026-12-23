@@ -12,12 +12,9 @@ workspace = true
 
 [dependencies]
 mixerlink-proto.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-pelite.workspace = true
 tracing.workspace = true
-time.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -27,3 +24,7 @@ criterion.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true
+
+[[bench]]
+name = "compare"
+harness = false

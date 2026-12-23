@@ -1,0 +1,39 @@
+---
+source: crates/mixerlink-scanner/tests/compare.rs
+expression: markdown
+---
+# MixerLink compatibility report
+
+- Same FL Studio version: no
+- Same sample rate: no
+- FL Studio plugins everybody has: 100%
+- Other plugins everybody has: 18%
+
+## Things to know
+
+- **Problem:** FL Studio was not found on the PC of Sam.
+- **Problem:** Alex has FL Studio 21.2.3.4004, but you have the newer 24.1.2.4394. They may not be able to open projects saved there.
+- **Warning:** The sample rates differ: You have 44100 Hz, Alex has 48000 Hz, Sam has 44100 Hz. Plugins can sound different, so agree on one rate.
+- **Warning:** The MIDI ports for MixerLink are not ready on the PC of Alex. Live sync will not work there.
+- **Warning:** You have 8 plugins missing: Evil \| &lt;img src=x&gt; \[click\]\(http\://evil\.example\), Extra 0, Extra 1, Extra 2, Extra 3 and 3 more.
+- **Warning:** Alex has 1 plugin missing: Only Mine.
+- **Warning:** Sam has 8 plugins missing: Evil \| &lt;img src=x&gt; \[click\]\(http\://evil\.example\), Extra 0, Extra 1, Extra 2, Extra 3 and 3 more.
+- **Warning:** 1 plugin is installed in different formats, such as VST2 and VST3. FL Studio may not find them when a project is opened.
+- **Info:** 1 plugin is installed in slightly different versions.
+
+## Plugins
+
+| Plugin | Vendor | Status | Me | Alex | Sam |
+|---|---|---|---|---|---|
+| Evil \| &lt;img src=x&gt; \[click\]\(http\://evil\.example\) | a\\\|\`b\` | Missing for you | not installed | VST3 1 | not installed |
+| Extra 0 |  | Missing for you | not installed | CLAP (version unknown) | not installed |
+| Extra 1 |  | Missing for you | not installed | CLAP (version unknown) | not installed |
+| Extra 2 |  | Missing for you | not installed | CLAP (version unknown) | not installed |
+| Extra 3 |  | Missing for you | not installed | CLAP (version unknown) | not installed |
+| Extra 4 |  | Missing for you | not installed | CLAP (version unknown) | not installed |
+| Extra 5 |  | Missing for you | not installed | CLAP (version unknown) | not installed |
+| Extra 6 |  | Missing for you | not installed | CLAP (version unknown) | not installed |
+| Kick 2 | Sonic Academy | Different format | VST3 2 | VST2 2 | VST3 2 |
+| Only Mine |  | Missing for others | VST3 1 | not installed | VST3 1 |
+| Serum | Xfer Records | Minor version difference | VST3 1.36.1 | VST3 1.36.8 | VST3 1.36.1 |
+| Sytrus | Image-Line | FL Studio version difference | FL native 2.1 | FL native 2.0 | FL native 2.1 |

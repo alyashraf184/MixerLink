@@ -1,0 +1,13 @@
+fileversion=2
+tip=VST / 64 bit
+ps_name=Test Synth
+ps_files=2
+ps_file_name_0=Test Synth
+ps_file_filename_0=C:\Plugins\TestSynth_x64.dll
+ps_file_guid_0={01234567-89AB-CDEF-0123-456789ABCDEF}
+ps_file_vendorname_0=Example Audio
+ps_file_name_1=Test Synth
+ps_file_filename_1=C:\Plugins\TestSynth.vst3
+ps_file_guid_1={00000000-0000-0000-0000-000000000000}
+ps_file_x_y=1
+nonsense
