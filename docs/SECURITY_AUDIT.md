@@ -428,6 +428,8 @@ statement about where the file was built, and the guide does not mention it.
 
 ## Not covered
 
+* **Code written after commit `989e868`**, above all sending live notes from a MIDI keyboard. It has its own tests, but no
+  audit.
 * **Two real PCs.** Wi-Fi, firewall behaviour and address takeover were not tried. The attacks used a simulated FL Studio. The
   real one was only tried with honest edits.
 * **The windows of the app** were read, not clicked through.

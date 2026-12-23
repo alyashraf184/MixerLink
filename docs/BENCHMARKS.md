@@ -72,9 +72,9 @@ made the engine refuse the test's edits, so the benchmark timed the refusals. No
 
 | File | Size |
 |---|---:|
-| `mixerlink-ui.exe` | 20.1 MB |
-| `mixerlink-cli.exe` | 12.0 MB |
-| `MixerLink-0.1.0-windows-x64.zip`, everything together | 13.3 MB |
+| `mixerlink-ui.exe` | 20.3 MB |
+| `mixerlink-cli.exe` | 12.2 MB |
+| `MixerLink-0.1.0-windows-x64.zip`, everything together | 13.5 MB |
 
 1 MB is 1,000,000 bytes here. Built with `scripts\build_release.ps1` on 24 December 2026.
 
