@@ -22,6 +22,9 @@ pub enum NetError {
     /// Whoever answered does not know the room code: wrong room or an impostor.
     #[error("the other side could not prove that it knows the room code")]
     HostNotProven,
+    /// It knows the code, but it is not the host (or room) in `JoinConfig::expect`.
+    #[error("a different host answered")]
+    DifferentHost,
     #[error("the other side broke the protocol: {0}")]
     Protocol(ProtoError),
     #[error("the connection is closed")]

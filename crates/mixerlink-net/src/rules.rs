@@ -1,6 +1,5 @@
 //! What each side accepts from the other after admission.
 
-use crate::config::NetLimits;
 use crate::link::Verdict;
 use crate::lock;
 use crate::rate::{Charge, Cost, PeerLimits};
@@ -8,7 +7,7 @@ use mixerlink_proto::control::{ControlMsg, GoodbyeReason, PeerInfo, Role};
 use mixerlink_proto::sync_msg::{SyncMsg, SyncOp};
 use mixerlink_proto::{List, PeerId};
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 const SPOOFED: GoodbyeReason = GoodbyeReason::ProtocolError;
@@ -18,6 +17,8 @@ const SPOOFED: GoodbyeReason = GoodbyeReason::ProtocolError;
 pub(crate) struct JoinerChecks {
     peer: PeerId,
     state: Mutex<JoinerState>,
+    /// Belongs to the device, so that coming back does not refill it.
+    limits: Arc<Mutex<PeerLimits>>,
 }
 
 #[derive(Debug)]
@@ -26,35 +27,29 @@ struct JoinerState {
     /// Highest edit number seen on this connection. A restarted app begins at 1 again,
     /// so this must not outlive the connection.
     last_seq: u64,
-    limits: PeerLimits,
 }
 
-impl JoinerState {
+impl JoinerChecks {
+    pub fn new(peer: PeerId, role: Role, limits: Arc<Mutex<PeerLimits>>) -> Self {
+        Self {
+            peer,
+            state: Mutex::new(JoinerState { role, last_seq: 0 }),
+            limits,
+        }
+    }
+
     /// Pays for a message. `None` means it may be looked at.
-    fn charge<T>(&mut self, cost: Cost, now: Instant) -> Option<Verdict<T>> {
-        match self.limits.charge(cost, now) {
+    fn charge<T>(&self, cost: Cost, now: Instant) -> Option<Verdict<T>> {
+        match lock(&self.limits).charge(cost, now) {
             Charge::Ok => None,
             Charge::Drop => Some(Verdict::Drop),
             Charge::Disconnect => Some(Verdict::Disconnect(GoodbyeReason::RateLimited)),
         }
     }
 
-    fn not_allowed<T>(&mut self) -> Verdict<T> {
-        self.limits.count_drop();
+    fn not_allowed<T>(&self) -> Verdict<T> {
+        lock(&self.limits).count_drop();
         Verdict::Drop
-    }
-}
-
-impl JoinerChecks {
-    pub fn new(peer: PeerId, role: Role, limits: &NetLimits, now: Instant) -> Self {
-        Self {
-            peer,
-            state: Mutex::new(JoinerState {
-                role,
-                last_seq: 0,
-                limits: PeerLimits::new(limits, now),
-            }),
-        }
     }
 
     pub fn peer(&self) -> PeerId {
@@ -66,20 +61,20 @@ impl JoinerChecks {
     }
 
     pub fn dropped(&self) -> u64 {
-        lock(&self.state).limits.dropped()
+        lock(&self.limits).dropped()
     }
 
     pub fn control(&self, msg: ControlMsg, now: Instant) -> Verdict<ControlMsg> {
-        let mut s = lock(&self.state);
-        if let Some(verdict) = s.charge(Cost::Control, now) {
+        if let Some(verdict) = self.charge(Cost::Control, now) {
             return verdict;
         }
+        let may_offer = lock(&self.state).role.may_offer_files();
         match &msg {
             ControlMsg::Roster(_) | ControlMsg::PeerStats(_) | ControlMsg::PleasePull(_) => {
-                s.not_allowed()
+                self.not_allowed()
             }
             ControlMsg::Offer(offer) if offer.owner != self.peer => Verdict::Disconnect(SPOOFED),
-            ControlMsg::Offer(_) if !s.role.may_offer_files() => s.not_allowed(),
+            ControlMsg::Offer(_) if !may_offer => self.not_allowed(),
             ControlMsg::Note { origin, .. } if *origin != self.peer => Verdict::Disconnect(SPOOFED),
             ControlMsg::Status(_)
             | ControlMsg::Offer(_)
@@ -91,39 +86,38 @@ impl JoinerChecks {
     }
 
     pub fn sync(&self, msg: SyncMsg, now: Instant) -> Verdict<SyncMsg> {
-        let mut s = lock(&self.state);
         let cost = match &msg {
             // An empty batch still costs us work.
             SyncMsg::Ops(ops) | SyncMsg::SnapshotChunk(ops) => {
                 Cost::SyncOps(u32::try_from(ops.len()).unwrap_or(u32::MAX).max(1))
             }
             SyncMsg::Jam { .. } => Cost::Jam,
-            SyncMsg::SnapshotRequest | SyncMsg::SnapshotBegin { .. } | SyncMsg::SnapshotEnd => {
-                Cost::Control
-            }
+            SyncMsg::SnapshotRequest => Cost::Snapshot,
+            SyncMsg::SnapshotBegin { .. } | SyncMsg::SnapshotEnd => Cost::Control,
         };
-        if let Some(verdict) = s.charge(cost, now) {
+        if let Some(verdict) = self.charge(cost, now) {
             return verdict;
         }
+        let mut s = lock(&self.state);
         match msg {
             SyncMsg::Ops(ops) => {
                 if ops.iter().any(|op| op.id.origin != self.peer) {
                     return Verdict::Disconnect(SPOOFED);
                 }
                 if !s.role.may_send_edits() {
-                    return s.not_allowed();
+                    return self.not_allowed();
                 }
                 let fresh = only_growing(ops.into_vec(), &mut s.last_seq);
                 if fresh.is_empty() {
-                    return s.not_allowed();
+                    return self.not_allowed();
                 }
                 Verdict::Pass(SyncMsg::Ops(List::truncated(fresh)))
             }
             SyncMsg::Jam { origin, .. } if origin != self.peer => Verdict::Disconnect(SPOOFED),
-            SyncMsg::Jam { .. } if !s.role.may_send_edits() => s.not_allowed(),
+            SyncMsg::Jam { .. } if !s.role.may_send_edits() => self.not_allowed(),
             SyncMsg::Jam { .. } | SyncMsg::SnapshotRequest => Verdict::Pass(msg),
             SyncMsg::SnapshotBegin { .. } | SyncMsg::SnapshotChunk(_) | SyncMsg::SnapshotEnd => {
-                s.not_allowed()
+                self.not_allowed()
             }
         }
     }
@@ -132,8 +126,13 @@ impl JoinerChecks {
         if owner != self.peer {
             return Verdict::Disconnect(SPOOFED);
         }
-        let verdict = lock(&self.state).charge(Cost::Manifest, now);
+        let verdict = self.charge(Cost::Manifest, now);
         verdict.unwrap_or(Verdict::Pass(owner))
+    }
+
+    pub fn bulk(&self, now: Instant) -> Verdict<()> {
+        let verdict = self.charge(Cost::BulkOpen, now);
+        verdict.unwrap_or(Verdict::Pass(()))
     }
 }
 
@@ -255,6 +254,7 @@ pub(crate) fn roster_is_sound(peers: &[PeerInfo], me: PeerId, host: PeerId) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::NetLimits;
     use mixerlink_proto::control::{DisplayName, Note, PeerStatus};
     use mixerlink_proto::daw::{ParamKey, ParamValue, TransportParam};
     use mixerlink_proto::hlc::Hlc;
@@ -288,8 +288,9 @@ mod tests {
 
     fn checks(role: Role) -> (JoinerChecks, Instant) {
         let now = Instant::now();
-        let limits = NetLimits::default();
-        (JoinerChecks::new(ME, role, &limits, now), now)
+        let limits = PeerLimits::new(&NetLimits::default(), now);
+        let limits = Arc::new(Mutex::new(limits));
+        (JoinerChecks::new(ME, role, limits), now)
     }
 
     #[test]
@@ -364,6 +365,15 @@ mod tests {
             assert_eq!(c.manifest(ME, now), Verdict::Pass(ME));
         }
         assert_eq!(c.manifest(ME, now), Verdict::Drop);
+    }
+
+    #[test]
+    fn expensive_requests_have_their_own_limits() {
+        let (c, now) = checks(Role::Follow);
+        let count = |passes: &dyn Fn() -> bool| (0..1_000).filter(|_| passes()).count();
+        let snapshot = || c.sync(SyncMsg::SnapshotRequest, now) != Verdict::Drop;
+        assert_eq!(count(&snapshot), 10);
+        assert_eq!(count(&|| c.bulk(now) != Verdict::Drop), 200);
     }
 
     #[test]

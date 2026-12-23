@@ -1,6 +1,6 @@
 //! The joiner side: find the host, prove the code, wait to be let in.
 
-use crate::config::{JoinConfig, NetLimits};
+use crate::config::{JoinConfig, KnownHost, NetLimits};
 use crate::frame::{FrameReader, encode, write};
 use crate::link::{self, Link, Queues, Rules, Streams, Verdict, open_stream};
 use crate::room::Room;
@@ -11,13 +11,13 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use mixerlink_crypto::handshake::{self, LocalIdentity, Step};
 use mixerlink_crypto::{SecretCode, tls};
+use mixerlink_proto::PeerId;
 use mixerlink_proto::codec::FrameKind;
 use mixerlink_proto::control::{
     ControlMsg, GoodbyeReason, HandshakeMsg, PeerInfo, PeerStat, RefuseReason, Role, RoomName,
     StreamOpen,
 };
 use mixerlink_proto::sync_msg::SyncMsg;
-use mixerlink_proto::{PeerId, RoomId};
 use quinn::{ClientConfig, Connection, ConnectionError, Endpoint, SendStream};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -55,6 +55,7 @@ pub async fn join(cfg: JoinConfig) -> Result<(Room, mpsc::Receiver<NetEvent>), N
         },
         certificate: tls.fingerprint,
         config: transport::client_config(tls.config, &limits)?,
+        expect: cfg.expect,
         limits,
     };
     let proven = dialer.dial(&addrs).await?;
@@ -62,7 +63,7 @@ pub async fn join(cfg: JoinConfig) -> Result<(Room, mpsc::Receiver<NetEvent>), N
     let (events, events_rx) = mpsc::channel(dialer.limits.event_queue);
     let (link, queues) = Link::new(proven.conn.clone(), &dialer.limits);
     let shared = Arc::new(JoinerShared {
-        room_id: proven.room,
+        host: proven.host,
         local_addr: proven.local_addr,
         endpoint: proven.endpoint,
         link,
@@ -83,6 +84,7 @@ struct Dialer {
     local: LocalIdentity,
     certificate: [u8; 32],
     config: ClientConfig,
+    expect: Option<KnownHost>,
     limits: NetLimits,
 }
 
@@ -90,7 +92,7 @@ struct Proven {
     conn: Connection,
     send: SendStream,
     recv: FrameReader,
-    room: RoomId,
+    host: KnownHost,
     endpoint: Endpoint,
     local_addr: SocketAddr,
 }
@@ -117,6 +119,8 @@ impl Dialer {
             };
             match result {
                 Ok(proven) => return Ok(proven),
+                // The most important news: somebody else sits at the host's address.
+                Err(NetError::DifferentHost) => best_error = NetError::DifferentHost,
                 // "Refused" or "wrong code" tells the user more than "nobody answered".
                 Err(e) if matches!(best_error, NetError::NoAddress | NetError::Unreachable) => {
                     best_error = e;
@@ -146,7 +150,7 @@ impl Dialer {
             .await
             .unwrap_or(Err(NetError::Timeout));
         match result {
-            Ok((send, recv, room)) => {
+            Ok((send, recv, host)) => {
                 let local_addr = endpoint
                     .local_addr()
                     .map_err(|e| NetError::Bind(e.kind()))?;
@@ -154,7 +158,7 @@ impl Dialer {
                     conn,
                     send,
                     recv,
-                    room,
+                    host,
                     endpoint,
                     local_addr,
                 })
@@ -174,7 +178,7 @@ impl Dialer {
     async fn exchange(
         &self,
         conn: &Connection,
-    ) -> Result<(SendStream, FrameReader, RoomId), NetError> {
+    ) -> Result<(SendStream, FrameReader, KnownHost), NetError> {
         let binding = transport::channel_binding(conn, Side::Joiner, self.certificate)?;
         let (mut machine, hello) =
             handshake::Joiner::start(&self.code, binding, self.local.clone())?;
@@ -186,18 +190,35 @@ impl Dialer {
             if let HandshakeMsg::Refused(reason) = msg {
                 return Err(NetError::Refused(reason));
             }
+            // The room is named before we have to say anything about ourselves.
+            if let HandshakeMsg::HelloReply { room, .. } = &msg
+                && self.expect.is_some_and(|known| known.room != *room)
+            {
+                return Err(NetError::DifferentHost);
+            }
             match machine.on_message(msg)? {
                 Step::Reply(reply) => {
                     write(&mut send, encode(FrameKind::Handshake, &reply)?).await?;
                 }
-                Step::Done { room, .. } => return Ok((send, recv, room)),
+                Step::Done { peer, room, .. } => {
+                    // The host shows its device key last, so an impostor has seen our
+                    // device key and name by now, but it gets nothing more.
+                    let host = KnownHost {
+                        device: peer.device,
+                        room,
+                    };
+                    if self.expect.is_some_and(|known| known != host) {
+                        return Err(NetError::DifferentHost);
+                    }
+                    return Ok((send, recv, host));
+                }
             }
         }
     }
 }
 
 pub(crate) struct JoinerShared {
-    pub room_id: RoomId,
+    pub host: KnownHost,
     pub local_addr: SocketAddr,
     endpoint: Endpoint,
     link: Arc<Link>,
@@ -448,6 +469,11 @@ impl Rules for JoinerRules {
 
     fn manifest(&self, owner: PeerId) -> Verdict<PeerId> {
         self.checks.manifest(owner)
+    }
+
+    fn bulk(&self) -> Verdict<()> {
+        // The number of open streams is limited, and we chose this host.
+        Verdict::Pass(())
     }
 
     fn goodbye(&self, claimed: GoodbyeReason) -> GoodbyeReason {

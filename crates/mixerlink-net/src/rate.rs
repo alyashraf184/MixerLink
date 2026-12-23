@@ -3,7 +3,7 @@
 
 use crate::config::{NetLimits, Rate};
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 /// Holds up to `burst` tokens and refills steadily. Every message costs tokens.
@@ -46,6 +46,8 @@ pub(crate) enum Cost {
     SyncOps(u32),
     Jam,
     Manifest,
+    Snapshot,
+    BulkOpen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,13 +60,15 @@ pub(crate) enum Charge {
 /// A pause this long between drops ends a streak of abuse.
 const CALM: Duration = Duration::from_secs(2);
 
-/// The limits of one peer.
+/// The limits of one device, for as long as the room is open.
 #[derive(Debug)]
 pub(crate) struct PeerLimits {
     control: TokenBucket,
     sync_ops: TokenBucket,
     jam: TokenBucket,
     manifests: TokenBucket,
+    snapshots: TokenBucket,
+    bulk_opens: TokenBucket,
     abuse_window: Duration,
     /// First and latest drop of the current streak.
     streak: Option<(Instant, Instant)>,
@@ -78,6 +82,8 @@ impl PeerLimits {
             sync_ops: TokenBucket::new(limits.sync_ops, now),
             jam: TokenBucket::new(limits.jam, now),
             manifests: TokenBucket::new(limits.manifests, now),
+            snapshots: TokenBucket::new(limits.snapshots, now),
+            bulk_opens: TokenBucket::new(limits.bulk_opens, now),
             abuse_window: limits.abuse_window,
             streak: None,
             dropped: 0,
@@ -90,6 +96,8 @@ impl PeerLimits {
             Cost::SyncOps(n) => self.sync_ops.take(n, now),
             Cost::Jam => self.jam.take(1, now),
             Cost::Manifest => self.manifests.take(1, now),
+            Cost::Snapshot => self.snapshots.take(1, now),
+            Cost::BulkOpen => self.bulk_opens.take(1, now),
         };
         if ok {
             return Charge::Ok;
@@ -116,87 +124,187 @@ impl PeerLimits {
     }
 }
 
+/// A waiting time that doubles every time it is needed again.
+#[derive(Debug)]
+pub(crate) struct Cooldown {
+    until: Option<Instant>,
+    first: Duration,
+    next: Duration,
+    max: Duration,
+}
+
+impl Cooldown {
+    pub fn new(first: Duration, max: Duration) -> Self {
+        Self {
+            until: None,
+            first,
+            next: first,
+            max,
+        }
+    }
+
+    pub fn is_running(&self, now: Instant) -> bool {
+        self.until.is_some_and(|until| now < until)
+    }
+
+    /// Several connections or streams may misbehave at once; that counts as one time.
+    pub fn start(&mut self, now: Instant) {
+        if self.is_running(now) {
+            return;
+        }
+        let quiet = self.until.map(|u| now.saturating_duration_since(u));
+        if quiet.is_some_and(|quiet| quiet >= FORGET_AFTER) {
+            self.next = self.first;
+        }
+        self.until = now.checked_add(self.next);
+        self.next = self.next.saturating_mul(2).min(self.max);
+    }
+
+    pub fn reset(&mut self) {
+        self.until = None;
+        self.next = self.first;
+    }
+}
+
 const MAX_TRACKED_ADDRESSES: usize = 1_024;
 /// Failures are forgotten after this much quiet time.
 const FORGET_AFTER: Duration = Duration::from_secs(60 * 60);
 
+/// One address that knocked at the door.
 #[derive(Debug)]
-struct Failures {
-    count: u32,
+struct Visitor {
+    addr: SocketAddr,
+    attempts: TokenBucket,
+    /// Connections right now that have not proven the room code.
+    open: usize,
+    failures: u32,
+    lock: Cooldown,
     last: Instant,
-    locked_until: Option<Instant>,
-    next_lock: Duration,
 }
 
-/// Slows down guessing of room codes.
+/// Why a newcomer is turned away before we even look at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TurnedAway {
+    /// Whom to tell the host about, if it is time for that.
+    pub notice: Option<SocketAddr>,
+}
+
+/// Slows down guessing of room codes, and keeps places free for honest newcomers.
 #[derive(Debug)]
-pub(crate) struct AuthGuard {
+pub(crate) struct Door {
+    limits: NetLimits,
     attempts: TokenBucket,
-    failures: HashMap<IpAddr, Failures>,
-    allowed: u32,
-    first_lock: Duration,
-    max_lock: Duration,
+    open: usize,
+    visitors: HashMap<IpAddr, Visitor>,
+    last_notice: Option<Instant>,
 }
 
 /// One home network owns a whole IPv6 /64, so count that as one address.
-fn address_key(ip: IpAddr) -> IpAddr {
+pub(crate) fn address_key(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() & !u128::from(u64::MAX))),
         v4 => v4,
     }
 }
 
-impl AuthGuard {
-    pub fn new(limits: &NetLimits, now: Instant) -> Self {
+impl Door {
+    pub fn new(limits: NetLimits, now: Instant) -> Self {
         Self {
             attempts: TokenBucket::new(limits.unauthenticated, now),
-            failures: HashMap::new(),
-            allowed: limits.failures_before_lockout,
-            first_lock: limits.lockout_first,
-            max_lock: limits.lockout_max,
+            limits,
+            open: 0,
+            visitors: HashMap::new(),
+            last_notice: None,
         }
     }
 
-    /// May this address try now? Locked addresses do not use up the shared attempts.
-    pub fn admit(&mut self, ip: IpAddr, now: Instant) -> bool {
-        let locked = self
-            .failures
-            .get(&address_key(ip))
-            .and_then(|f| f.locked_until)
-            .is_some_and(|until| now < until);
-        !locked && self.attempts.take(1, now)
-    }
-
-    /// Counts a wrong proof. After the first lockout, every further failure locks again,
-    /// twice as long.
-    pub fn failed(&mut self, ip: IpAddr, now: Instant) {
-        self.make_room(now);
-        let first_lock = self.first_lock;
-        let entry = self.failures.entry(address_key(ip)).or_insert(Failures {
-            count: 0,
+    /// Gives a newcomer one of the places. Every success needs one [`Self::leave`].
+    pub fn knock(&mut self, addr: SocketAddr, now: Instant) -> Result<(), TurnedAway> {
+        let key = address_key(addr.ip());
+        self.make_room(key, now);
+        let limits = &self.limits;
+        let visitor = self.visitors.entry(key).or_insert_with(|| Visitor {
+            addr,
+            attempts: TokenBucket::new(limits.unauthenticated_per_address, now),
+            open: 0,
+            failures: 0,
+            lock: Cooldown::new(limits.lockout_first, limits.lockout_max),
             last: now,
-            locked_until: None,
-            next_lock: first_lock,
         });
-        entry.count = entry.count.saturating_add(1);
-        entry.last = now;
-        if entry.count >= self.allowed {
-            entry.locked_until = now.checked_add(entry.next_lock);
-            entry.next_lock = entry.next_lock.saturating_mul(2).min(self.max_lock);
+        visitor.last = now;
+        if visitor.lock.is_running(now) {
+            // The host already heard about this one.
+            return Err(TurnedAway { notice: None });
         }
+        // The address's own share comes first, so that one address cannot use up the
+        // shared attempts by being refused again and again.
+        if visitor.open >= limits.max_unauthenticated_per_address || !visitor.attempts.take(1, now)
+        {
+            return Err(self.crowded(addr, now));
+        }
+        if self.open >= limits.max_unauthenticated || !self.attempts.take(1, now) {
+            // Not necessarily the fault of whoever knocked last.
+            let busiest = self.visitors.values().max_by_key(|v| v.open);
+            let busiest = busiest.filter(|v| v.open > 0).map_or(addr, |v| v.addr);
+            return Err(self.crowded(busiest, now));
+        }
+        visitor.addr = addr;
+        visitor.open = visitor.open.saturating_add(1);
+        self.open = self.open.saturating_add(1);
+        Ok(())
+    }
+
+    pub fn leave(&mut self, ip: IpAddr) {
+        self.open = self.open.saturating_sub(1);
+        if let Some(visitor) = self.visitors.get_mut(&address_key(ip)) {
+            visitor.open = visitor.open.saturating_sub(1);
+        }
+    }
+
+    /// Counts a wrong proof, or none within the time. After the first lockout, every
+    /// further failure locks again, twice as long. True if the address is now locked.
+    pub fn failed(&mut self, ip: IpAddr, now: Instant) -> bool {
+        // The entry exists: it holds the place of the connection that failed.
+        let Some(visitor) = self.visitors.get_mut(&address_key(ip)) else {
+            return false;
+        };
+        visitor.failures = visitor.failures.saturating_add(1);
+        visitor.last = now;
+        let locks = visitor.failures >= self.limits.failures_before_lockout;
+        if locks {
+            visitor.lock.start(now);
+        }
+        locks
     }
 
     pub fn succeeded(&mut self, ip: IpAddr) {
-        self.failures.remove(&address_key(ip));
+        if let Some(visitor) = self.visitors.get_mut(&address_key(ip)) {
+            visitor.failures = 0;
+            visitor.lock.reset();
+        }
     }
 
-    fn make_room(&mut self, now: Instant) {
-        self.failures
-            .retain(|_, f| now.saturating_duration_since(f.last) < FORGET_AFTER);
-        if self.failures.len() >= MAX_TRACKED_ADDRESSES {
-            let oldest = self.failures.iter().min_by_key(|(_, f)| f.last);
-            if let Some(ip) = oldest.map(|(ip, _)| *ip) {
-                self.failures.remove(&ip);
+    pub fn crowded(&mut self, addr: SocketAddr, now: Instant) -> TurnedAway {
+        let pause = self.limits.door_notice_pause;
+        let quiet = self.last_notice.map(|t| now.saturating_duration_since(t));
+        if quiet.is_some_and(|quiet| quiet < pause) {
+            return TurnedAway { notice: None };
+        }
+        self.last_notice = Some(now);
+        TurnedAway { notice: Some(addr) }
+    }
+
+    fn make_room(&mut self, newcomer: IpAddr, now: Instant) {
+        self.visitors
+            .retain(|_, v| v.open > 0 || now.saturating_duration_since(v.last) < FORGET_AFTER);
+        if self.visitors.len() >= MAX_TRACKED_ADDRESSES && !self.visitors.contains_key(&newcomer) {
+            let least = self
+                .visitors
+                .iter()
+                .filter(|(_, v)| v.open == 0)
+                .min_by_key(|(_, v)| (v.lock.is_running(now), v.last));
+            if let Some(ip) = least.map(|(ip, _)| *ip) {
+                self.visitors.remove(&ip);
             }
         }
     }
@@ -252,34 +360,82 @@ mod tests {
         }
     }
 
+    fn addr(ip: &str) -> SocketAddr {
+        SocketAddr::new(ip.parse().unwrap(), 5_000)
+    }
+
+    /// Knocks and hangs up again.
+    fn may_try(door: &mut Door, who: SocketAddr, now: Instant) -> bool {
+        let ok = door.knock(who, now).is_ok();
+        if ok {
+            door.leave(who.ip());
+        }
+        ok
+    }
+
     #[test]
     fn lockout_doubles_up_to_the_maximum() {
         let t0 = Instant::now();
-        let limits = NetLimits {
-            unauthenticated: Rate {
-                per_minute: 60_000,
-                burst: 1_000,
-            },
-            ..NetLimits::default()
-        };
-        let mut g = AuthGuard::new(&limits, t0);
-        let ip: IpAddr = "192.168.1.5".parse().unwrap();
-        let other: IpAddr = "192.168.1.6".parse().unwrap();
+        let mut door = Door::new(NetLimits::default(), t0);
+        let (bad, other) = (addr("192.168.1.5"), addr("192.168.1.6"));
+        assert!(may_try(&mut door, bad, t0));
         for _ in 0..4 {
-            g.failed(ip, t0);
+            assert!(!door.failed(bad.ip(), t0));
         }
-        assert!(g.admit(ip, t0));
-        g.failed(ip, t0);
+        assert!(may_try(&mut door, bad, t0));
+        assert!(door.failed(bad.ip(), t0));
         let mut now = t0;
         for lock in [30, 60, 120, 240, 480, 900, 900] {
-            assert!(!g.admit(ip, now + Duration::from_secs(lock - 1)));
-            assert!(g.admit(other, now));
+            assert!(!may_try(
+                &mut door,
+                bad,
+                now + Duration::from_secs(lock - 1)
+            ));
+            assert!(may_try(&mut door, other, now));
             now += Duration::from_secs(lock);
-            assert!(g.admit(ip, now));
-            g.failed(ip, now);
+            assert!(may_try(&mut door, bad, now));
+            door.failed(bad.ip(), now);
         }
-        g.succeeded(ip);
-        assert!(g.admit(ip, now));
+        door.succeeded(bad.ip());
+        assert!(may_try(&mut door, bad, now));
+    }
+
+    #[test]
+    fn one_address_gets_three_places_and_the_host_hears_about_it_once() {
+        let t0 = Instant::now();
+        let mut door = Door::new(NetLimits::default(), t0);
+        let (greedy, honest) = (addr("10.0.0.1"), addr("10.0.0.2"));
+        for _ in 0..3 {
+            door.knock(greedy, t0).unwrap();
+        }
+        let refused = |notice| Err(TurnedAway { notice });
+        assert_eq!(door.knock(greedy, t0), refused(Some(greedy)));
+        assert_eq!(door.knock(greedy, t0), refused(None));
+        door.knock(honest, t0).unwrap();
+        door.leave(greedy.ip());
+        door.knock(greedy, t0).unwrap();
+        assert_eq!(door.knock(greedy, t0 + SECOND * 30), refused(Some(greedy)));
+    }
+
+    #[test]
+    fn hammering_from_one_address_leaves_attempts_for_others() {
+        let t0 = Instant::now();
+        let mut door = Door::new(NetLimits::default(), t0);
+        let passed = (0..1_000)
+            .filter(|_| may_try(&mut door, addr("10.0.0.1"), t0))
+            .count();
+        assert_eq!(passed, 10);
+        assert!(may_try(&mut door, addr("10.0.0.2"), t0));
+    }
+
+    #[test]
+    fn many_addresses_together_are_limited_too() {
+        let t0 = Instant::now();
+        let mut door = Door::new(NetLimits::default(), t0);
+        let passed = (1..=100)
+            .filter(|i| door.knock(addr(&format!("10.0.0.{i}")), t0).is_ok())
+            .count();
+        assert_eq!(passed, 32);
     }
 
     #[test]
@@ -292,12 +448,38 @@ mod tests {
     }
 
     #[test]
-    fn table_of_addresses_stays_small() {
+    fn table_of_addresses_stays_small_and_keeps_lockouts() {
         let t0 = Instant::now();
-        let mut g = AuthGuard::new(&NetLimits::default(), t0);
-        for i in 0..5_000u32 {
-            g.failed(IpAddr::V4(i.into()), t0 + Duration::from_millis(i.into()));
+        let mut door = Door::new(NetLimits::default(), t0);
+        let bad = addr("192.168.1.5");
+        door.knock(bad, t0).unwrap();
+        door.leave(bad.ip());
+        for _ in 0..12 {
+            door.failed(bad.ip(), t0);
         }
-        assert!(g.failures.len() <= MAX_TRACKED_ADDRESSES);
+        for i in 0..5_000u32 {
+            let who = SocketAddr::new(IpAddr::V4(i.into()), 1);
+            let _ = may_try(&mut door, who, t0 + Duration::from_millis(i.into()));
+        }
+        assert!(door.visitors.len() <= MAX_TRACKED_ADDRESSES);
+        assert!(!may_try(&mut door, bad, t0 + SECOND * 6));
+    }
+
+    #[test]
+    fn cooldown_grows_and_is_forgotten() {
+        let t0 = Instant::now();
+        let mut c = Cooldown::new(SECOND * 30, SECOND * 100);
+        assert!(!c.is_running(t0));
+        let mut now = t0;
+        for wait in [30, 60, 100, 100] {
+            c.start(now);
+            c.start(now);
+            assert!(c.is_running(now + SECOND * (wait - 1)));
+            now += SECOND * wait;
+            assert!(!c.is_running(now));
+        }
+        now += FORGET_AFTER;
+        c.start(now);
+        assert!(!c.is_running(now + SECOND * 30));
     }
 }

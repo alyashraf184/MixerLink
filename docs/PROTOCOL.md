@@ -58,8 +58,29 @@ so the two exporters differ and the HMACs do not match. The joiner proves itself
 so a stranger learns nothing from a failed try and gets exactly one guess per connection.
 MACs are compared in constant time.
 
-Failed proofs: 5 per address, then a lockout of 30 s that doubles up to 15 min. All
-unauthenticated attempts together are limited to 10 at once and 5 per second.
+Coming back: everybody who was in the room knows the code, so the code alone does not
+prove who the host is. A returning joiner compares the room id (before message 3, so
+before it says anything about itself) and the host's device key (message 6) with the ones
+from last time, and leaves if one differs. An impostor who knows the room id therefore
+still learns the joiner's device key and name, but gets nothing else.
+
+### Limits at the door
+
+"Address" means one IPv4 address or one IPv6 /64 network.
+
+| What | Per address | All together |
+|---|---|---|
+| Connections without a proof | 3 | 32 |
+| New connections | 3 /s, burst 10 | 20 /s, burst 40 |
+| Requests waiting for the host's click | 2 | 8 |
+
+* The first message must be complete after 4 s.
+* 5 failures (wrong proof, or none in time) lock an address out for 30 s, doubling up to
+  15 min. A successful proof clears the count.
+* A denied device is refused (`DeniedByHost`) for 30 s without asking the host again,
+  doubling up to 15 min with every further "no". Being let in clears it.
+* When newcomers are turned away because of crowding, the host's app is told, at most
+  once every 30 s.
 
 ### Streams after admission
 
@@ -99,9 +120,14 @@ Separate streams mean a large project file never delays a fader move.
 | Control messages | 20 /s | 60 |
 | Manifests | 6 /min | 6 |
 | Jam events | 500 /s | 1 000 |
+| Snapshot requests | 30 /min | 10 |
+| Opening bulk streams | 5 /s | 200 |
 | Bulk streams | 4 open | – |
 
 Going over: messages are dropped and counted; 10 s of continuous abuse disconnects.
+The limits belong to the device for as long as the room is open, so leaving and coming
+back does not refill them. After being disconnected for flooding, a device is refused
+(`LockedOut`) for 10 s, doubling up to 15 min.
 
 ### Files
 

@@ -187,10 +187,12 @@ async fn newer_request_of_the_same_device_replaces_the_older() {
 }
 
 #[tokio::test]
-async fn at_most_four_requests_wait() {
-    let (room, mut events) = open_room().await;
+async fn at_most_eight_requests_wait() {
+    let mut cfg = host_config();
+    cfg.limits.max_pending_per_address = 100;
+    let (room, mut events) = host(cfg).await.unwrap();
     let mut waiting = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..8 {
         waiting.push(
             join(join_config(room.local_addr(), &identity()))
                 .await
@@ -198,10 +200,10 @@ async fn at_most_four_requests_wait() {
         );
         wait_for!(events, NetEvent::JoinRequest { .. });
     }
-    let (_fifth, mut fifth_events) = join(join_config(room.local_addr(), &identity()))
+    let (_ninth, mut ninth_events) = join(join_config(room.local_addr(), &identity()))
         .await
         .unwrap();
-    let reason = wait_for!(fifth_events, NetEvent::Refused(reason) => reason);
+    let reason = wait_for!(ninth_events, NetEvent::Refused(reason) => reason);
     assert_eq!(reason, RefuseReason::RoomFull);
 }
 
@@ -574,8 +576,26 @@ fn default_limits_match_the_document() {
     let l = NetLimits::default();
     assert_eq!(
         (l.max_pending, l.max_peers, l.max_unauthenticated),
-        (4, 8, 10)
+        (8, 8, 32)
     );
+    assert_eq!(
+        (l.max_pending_per_address, l.max_unauthenticated_per_address),
+        (2, 3)
+    );
+    let (all, each) = (l.unauthenticated, l.unauthenticated_per_address);
+    assert_eq!((all.per_minute, all.burst), (1_200, 40));
+    assert_eq!((each.per_minute, each.burst), (180, 10));
+    assert_eq!((l.snapshots.per_minute, l.snapshots.burst), (30, 10));
+    assert_eq!((l.bulk_opens.per_minute, l.bulk_opens.burst), (300, 200));
+    let seconds = [
+        l.first_message_timeout,
+        l.handshake_timeout,
+        l.lockout_first,
+        l.deny_wait_first,
+        l.flood_wait_first,
+        l.wait_max,
+    ];
+    assert_eq!(seconds.map(|s| s.as_secs()), [4, 10, 30, 30, 10, 900]);
     assert_eq!((l.sync_ops.per_minute, l.sync_ops.burst), (90_000, 4_000));
     assert_eq!((l.control.per_minute, l.control.burst), (1_200, 60));
     assert_eq!((l.manifests.per_minute, l.manifests.burst), (6, 6));

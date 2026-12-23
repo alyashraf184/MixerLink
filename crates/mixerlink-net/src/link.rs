@@ -47,6 +47,8 @@ pub(crate) trait Rules: Send + Sync + 'static {
     fn sync(&self, msg: SyncMsg) -> Verdict<SyncMsg>;
     /// Asked before the manifest itself is read.
     fn manifest(&self, owner: PeerId) -> Verdict<PeerId>;
+    /// Asked for every file transfer the peer opens.
+    fn bulk(&self) -> Verdict<()>;
     /// The reason a peer may claim when it says goodbye.
     fn goodbye(&self, claimed: GoodbyeReason) -> GoodbyeReason;
 }
@@ -462,7 +464,7 @@ impl<R: Rules> Context<R> {
 
     async fn serve_stream(
         self,
-        send: SendStream,
+        mut send: SendStream,
         recv: RecvStream,
         sync_queue: Arc<Mutex<Option<SyncQueue>>>,
     ) {
@@ -482,9 +484,11 @@ impl<R: Rules> Context<R> {
                 }
             }
             StreamOpen::Bulk { offer } => {
+                let allowed = matches!(self.judge(self.rules.bulk()), Ok(Some(())));
                 let slot = Arc::clone(&self.link.bulk_incoming).try_acquire_owned();
-                // Without a free slot the stream is dropped, which cancels it.
-                if let Ok(slot) = slot {
+                if let Ok(slot) = slot
+                    && allowed
+                {
                     set_priority(&send, PRIORITY_BULK);
                     let from = self.rules.peer();
                     let stream = BulkStream::new(send, recv, slot);
@@ -494,6 +498,9 @@ impl<R: Rules> Context<R> {
                         stream,
                     })
                     .await;
+                } else {
+                    // An error for the other side; just dropping would look like a normal end.
+                    let _ = send.reset(1u32.into());
                 }
             }
             StreamOpen::Manifest { .. } => self.link.stop(Some(GoodbyeReason::ProtocolError)),

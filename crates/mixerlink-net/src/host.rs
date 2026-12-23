@@ -1,10 +1,11 @@
 //! The host side: who may enter, who is in the room, and what everybody is told about it.
 
 use crate::config::{HostConfig, NetLimits};
+use crate::devices::Devices;
 use crate::discovery::Advertiser;
 use crate::frame::{FrameReader, encode, write};
 use crate::link::{self, Link, Queues, Rules, Streams, Verdict};
-use crate::rate::AuthGuard;
+use crate::rate::{Door, address_key};
 use crate::room::Room;
 use crate::rules::{JoinerChecks, joiner_goodbye};
 use crate::transport::{self, Side};
@@ -21,10 +22,10 @@ use mixerlink_proto::sync_msg::SyncMsg;
 use mixerlink_proto::{DeviceId, List, PeerId, RoomId};
 use quinn::{Connection, Endpoint, Incoming, SendStream};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{sleep, timeout, timeout_at};
 
 /// How long a "no" may take to arrive before we hang up.
@@ -66,11 +67,19 @@ pub async fn host(cfg: HostConfig) -> Result<(Room, mpsc::Receiver<NetEvent>), N
         endpoint,
         local_addr,
         events,
-        guard: Mutex::new(AuthGuard::new(&limits, now)),
+        door: Mutex::new(Door::new(limits.clone(), now)),
         state: Mutex::new(State {
+            status: PeerStatus::default(),
+            peers: BTreeMap::new(),
+            pending: HashMap::new(),
+            approved: HashMap::new(),
             trusted: cfg.trusted,
             banned: cfg.banned,
-            ..State::default()
+            kicked: HashSet::new(),
+            devices: Devices::new(limits.clone()),
+            closed: false,
+            next_ticket: 0,
+            stats: Vec::new(),
         }),
         closed: watch::Sender::new(false),
         limits,
@@ -91,14 +100,13 @@ pub(crate) struct HostShared {
     limits: NetLimits,
     endpoint: Endpoint,
     events: mpsc::Sender<NetEvent>,
-    guard: Mutex<AuthGuard>,
+    door: Mutex<Door>,
     state: Mutex<State>,
     closed: watch::Sender<bool>,
 }
 
 /// Changes to this table that the app hears about are made while holding a reserved
 /// place in the event channel, so events always arrive in the order of the changes.
-#[derive(Default)]
 struct State {
     status: PeerStatus,
     peers: BTreeMap<PeerId, Peer>,
@@ -109,6 +117,7 @@ struct State {
     banned: HashSet<DeviceId>,
     /// Kicked and forgotten devices need a new click even when they were let in before.
     kicked: HashSet<DeviceId>,
+    devices: Devices,
     closed: bool,
     next_ticket: u64,
     stats: Vec<PeerStat>,
@@ -128,6 +137,8 @@ struct Peer {
 
 struct Pending {
     ticket: u64,
+    /// See `address_key`.
+    address: IpAddr,
     name: DisplayName,
     conn: Connection,
     decision: oneshot::Sender<Decision>,
@@ -355,8 +366,13 @@ impl HostShared {
     }
 
     pub fn deny(&self, device: DeviceId) -> Result<(), NetError> {
-        let request = lock(&self.state).pending.remove(&device);
-        let request = request.ok_or(NetError::UnknownDevice)?;
+        let mut state = lock(&self.state);
+        let request = state
+            .pending
+            .remove(&device)
+            .ok_or(NetError::UnknownDevice)?;
+        state.devices.denied(device, Instant::now());
+        drop(state);
         let _ = request
             .decision
             .send(Decision::Refused(RefuseReason::DeniedByHost));
@@ -475,9 +491,11 @@ impl HostShared {
             status: PeerStatus::default(),
         };
         let (link, queues) = Link::new(conn.clone(), &self.limits);
-        let checks = Arc::new(JoinerChecks::new(id, role, &self.limits, Instant::now()));
+        let device_limits = state.devices.limits(device, Instant::now());
+        let checks = Arc::new(JoinerChecks::new(id, role, device_limits));
         let (finished, finished_rx) = oneshot::channel();
         state.kicked.remove(&device);
+        state.devices.welcome(device);
         state.approved.insert(device, (id, role));
         state.peers.insert(
             id,
@@ -532,37 +550,70 @@ impl HostShared {
 
     // ----- one connection, from first packet to goodbye -----
 
-    async fn serve(self: Arc<Self>, incoming: Incoming, slot: OwnedSemaphorePermit) {
+    async fn serve(self: Arc<Self>, incoming: Incoming, place: Place) {
         let addr = incoming.remote_address();
-        let deadline = tokio::time::Instant::now() + self.limits.handshake_timeout;
-        let connected = timeout_at(deadline, async {
+        let start = tokio::time::Instant::now();
+        let deadline = start + self.limits.handshake_timeout;
+        let first_message = deadline.min(start + self.limits.first_message_timeout);
+        let connected = timeout_at(first_message, async {
             let conn = incoming.await.ok()?;
             let (send, recv) = conn.accept_bi().await.ok()?;
             Some((conn, send, FrameReader::new(recv)))
         });
         // Unfinished connections close themselves when dropped.
-        let Ok(Some((conn, mut send, mut recv))) = connected.await else {
-            return;
+        let (conn, mut send, mut recv) = match connected.await {
+            Ok(Some(connected)) => connected,
+            Ok(None) => return,
+            Err(_) => return self.count_failure(addr, true),
         };
-        let proof = timeout_at(deadline, self.prove(&conn, &mut send, &mut recv));
+        let proof = async {
+            let hello = timeout_at(first_message, recv.expect(FrameKind::Handshake))
+                .await
+                .map_err(|_| NetError::Timeout)??;
+            self.prove(&conn, &mut send, &mut recv, hello).await
+        };
+        let proof = timeout_at(deadline, proof);
         let refusal = match proof.await {
             Ok(Ok(peer)) => {
-                lock(&self.guard).succeeded(addr.ip());
-                drop(slot);
+                lock(&self.door).succeeded(addr.ip());
+                drop(place);
                 return self.enter(conn, send, recv, peer, addr).await;
             }
             Ok(Err(NetError::Refused(reason))) => reason,
             Ok(Err(NetError::HostNotProven | NetError::Protocol(_))) => {
-                lock(&self.guard).failed(addr.ip(), Instant::now());
+                self.count_failure(addr, false);
                 tracing::info!(%addr, "failed attempt to join");
                 // Never wait for the app here; a flood of failures may lose some events.
                 let _ = self.events.try_send(NetEvent::AuthFailed { addr });
                 RefuseReason::Auth
             }
+            Ok(Err(NetError::Timeout)) | Err(_) => {
+                self.count_failure(addr, true);
+                RefuseReason::Timeout
+            }
             Ok(Err(_)) => return,
-            Err(_) => RefuseReason::Timeout,
         };
         refuse(&conn, send, refusal).await;
+    }
+
+    /// A silent connection only holds a place, so the host hears about it differently
+    /// than about a wrong code.
+    fn count_failure(&self, addr: SocketAddr, silent: bool) {
+        let now = Instant::now();
+        let mut door = lock(&self.door);
+        let locked = door.failed(addr.ip(), now);
+        if locked && silent {
+            let notice = door.crowded(addr, now).notice;
+            drop(door);
+            self.tell_crowded(notice);
+        }
+    }
+
+    fn tell_crowded(&self, notice: Option<SocketAddr>) {
+        if let Some(addr) = notice {
+            tracing::warn!(%addr, "too many connections without a proof");
+            let _ = self.events.try_send(NetEvent::DoorCrowded { addr });
+        }
     }
 
     async fn prove(
@@ -570,12 +621,13 @@ impl HostShared {
         conn: &Connection,
         send: &mut SendStream,
         recv: &mut FrameReader,
+        hello: HandshakeMsg,
     ) -> Result<VerifiedPeer, NetError> {
         let binding = transport::channel_binding(conn, Side::Host, self.certificate)?;
         let mut machine =
             handshake::Host::new(&self.code, binding, self.local.clone(), self.room_id);
+        let mut msg = hello;
         loop {
-            let msg = recv.expect(FrameKind::Handshake).await?;
             match machine.on_message(msg)? {
                 Step::Reply(reply) => {
                     write(send, encode(FrameKind::Handshake, &reply)?).await?;
@@ -587,6 +639,7 @@ impl HostShared {
                     return Ok(peer);
                 }
             }
+            msg = recv.expect(FrameKind::Handshake).await?;
         }
     }
 
@@ -648,6 +701,10 @@ impl HostShared {
         if state.banned.contains(&device) {
             return refused(RefuseReason::Banned);
         }
+        let now = Instant::now();
+        if state.devices.waits_after_flood(device, now) {
+            return refused(RefuseReason::LockedOut);
+        }
         if let Some(role) = state.known_role(device) {
             // An open question about this device is answered by letting it in.
             state.pending.remove(&device);
@@ -656,9 +713,16 @@ impl HostShared {
                 Err(_) => refused(RefuseReason::RoomFull),
             };
         }
+        if state.devices.waits_after_deny(device, now) {
+            return refused(RefuseReason::DeniedByHost);
+        }
         let room_full = state.peers.len().saturating_add(1) >= self.limits.max_peers;
-        let queue_full =
-            state.pending.len() >= self.limits.max_pending && !state.pending.contains_key(&device);
+        // An older request of this device makes room for the new one.
+        let address = address_key(addr.ip());
+        let others = || state.pending.iter().filter(|(d, _)| **d != device);
+        let same_address = others().filter(|(_, p)| p.address == address).count();
+        let queue_full = others().count() >= self.limits.max_pending
+            || same_address >= self.limits.max_pending_per_address;
         if room_full || queue_full {
             return refused(RefuseReason::RoomFull);
         }
@@ -666,6 +730,7 @@ impl HostShared {
         let (tx, decision) = oneshot::channel();
         let request = Pending {
             ticket,
+            address,
             name: name.clone(),
             conn: conn.clone(),
             decision: tx,
@@ -728,8 +793,10 @@ impl HostShared {
             let _ = timeout(APPROVED_TIMEOUT, write(&mut send, frame)).await;
         }
         transport::open_up(&conn, Side::Host, &self.limits);
-        let _ = self.events.send(NetEvent::PeerJoined { info }).await;
+        let joined = NetEvent::PeerJoined { info: info.clone() };
+        let _ = self.events.send(joined).await;
         let rules = Arc::new(HostRules {
+            device: info.device,
             checks,
             room: Arc::downgrade(&self),
         });
@@ -772,8 +839,19 @@ async fn refuse(conn: &Connection, mut send: SendStream, reason: RefuseReason) {
     conn.close(transport::refuse_code(reason), b"");
 }
 
+/// One of the few places for connections that have not proven the room code.
+struct Place {
+    shared: Arc<HostShared>,
+    ip: IpAddr,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        lock(&self.shared.door).leave(self.ip);
+    }
+}
+
 async fn accept_loop(shared: Arc<HostShared>) {
-    let slots = Arc::new(Semaphore::new(shared.limits.max_unauthenticated));
     loop {
         let incoming = tokio::select! {
             incoming = shared.endpoint.accept() => incoming,
@@ -786,16 +864,20 @@ async fn accept_loop(shared: Arc<HostShared>) {
             let _ = incoming.retry();
             continue;
         }
-        let ip = incoming.remote_address().ip();
-        if !lock(&shared.guard).admit(ip, Instant::now()) {
-            incoming.refuse();
-            continue;
-        }
-        match Arc::clone(&slots).try_acquire_owned() {
-            Ok(slot) => {
-                tokio::spawn(Arc::clone(&shared).serve(incoming, slot));
+        let addr = incoming.remote_address();
+        let answer = lock(&shared.door).knock(addr, Instant::now());
+        match answer {
+            Ok(()) => {
+                let place = Place {
+                    shared: Arc::clone(&shared),
+                    ip: addr.ip(),
+                };
+                tokio::spawn(Arc::clone(&shared).serve(incoming, place));
             }
-            Err(_) => incoming.refuse(),
+            Err(turned_away) => {
+                incoming.refuse();
+                shared.tell_crowded(turned_away.notice);
+            }
         }
     }
 }
@@ -812,9 +894,24 @@ async fn stats_loop(shared: Arc<HostShared>) {
 }
 
 struct HostRules {
+    device: DeviceId,
     checks: Arc<JoinerChecks>,
     /// Weak, because the room's table (indirectly) owns this connection.
     room: Weak<HostShared>,
+}
+
+impl HostRules {
+    /// Whoever is thrown out for flooding has to wait before coming back.
+    fn note_flood<T>(&self, verdict: Verdict<T>) -> Verdict<T> {
+        if matches!(verdict, Verdict::Disconnect(GoodbyeReason::RateLimited))
+            && let Some(room) = self.room.upgrade()
+        {
+            lock(&room.state)
+                .devices
+                .flooded(self.device, Instant::now());
+        }
+        verdict
+    }
 }
 
 impl Rules for HostRules {
@@ -823,7 +920,7 @@ impl Rules for HostRules {
     }
 
     fn control(&self, msg: ControlMsg) -> Verdict<ControlMsg> {
-        let verdict = self.checks.control(msg, Instant::now());
+        let verdict = self.note_flood(self.checks.control(msg, Instant::now()));
         if let Verdict::Pass(ControlMsg::Status(status)) = &verdict
             && let Some(room) = self.room.upgrade()
         {
@@ -833,11 +930,15 @@ impl Rules for HostRules {
     }
 
     fn sync(&self, msg: SyncMsg) -> Verdict<SyncMsg> {
-        self.checks.sync(msg, Instant::now())
+        self.note_flood(self.checks.sync(msg, Instant::now()))
     }
 
     fn manifest(&self, owner: PeerId) -> Verdict<PeerId> {
-        self.checks.manifest(owner, Instant::now())
+        self.note_flood(self.checks.manifest(owner, Instant::now()))
+    }
+
+    fn bulk(&self) -> Verdict<()> {
+        self.note_flood(self.checks.bulk(Instant::now()))
     }
 
     fn goodbye(&self, claimed: GoodbyeReason) -> GoodbyeReason {

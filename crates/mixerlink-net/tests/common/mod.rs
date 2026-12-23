@@ -17,7 +17,7 @@ use rustls::pki_types::CertificateDer;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::Receiver;
@@ -65,11 +65,13 @@ pub fn wrong_code() -> RoomCode {
 
 /// The real limits, except that a test may connect as often as it likes.
 pub fn limits() -> NetLimits {
+    let plenty = Rate {
+        per_minute: 60_000,
+        burst: 1_000,
+    };
     NetLimits {
-        unauthenticated: Rate {
-            per_minute: 60_000,
-            burst: 1_000,
-        },
+        unauthenticated: plenty,
+        unauthenticated_per_address: plenty,
         ..NetLimits::default()
     }
 }
@@ -95,6 +97,7 @@ pub fn join_config(addr: SocketAddr, identity: &Arc<DeviceIdentity>) -> JoinConf
         code: code(),
         identity: Arc::clone(identity),
         display_name: DisplayName::clean("Guest"),
+        expect: None,
         limits: limits(),
     }
 }
@@ -167,7 +170,15 @@ pub async fn stays_quiet(events: &mut Events, unwanted: impl Fn(&NetEvent) -> bo
 // ----- a hand-made client, for sending things the real one never would -----
 
 pub fn raw_client(config: rustls::ClientConfig) -> Endpoint {
-    let mut endpoint = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    raw_client_from(HOME, config)
+}
+
+pub const HOME: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+/// Also this computer, but another address for the host.
+pub const ELSEWHERE: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+
+pub fn raw_client_from(ip: IpAddr, config: rustls::ClientConfig) -> Endpoint {
+    let mut endpoint = Endpoint::client(SocketAddr::new(ip, 0)).unwrap();
     let crypto = QuicClientConfig::try_from(config).unwrap();
     endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
     endpoint
@@ -208,8 +219,19 @@ pub async fn read<T: DeserializeOwned + Validate>(
 
 impl Wire {
     pub async fn connect(addr: SocketAddr) -> (Self, [u8; 32]) {
+        Self::connect_from(HOME, addr).await
+    }
+
+    /// Connected, and the host waits for the rest of our first message.
+    pub async fn silent_from(ip: IpAddr, addr: SocketAddr) -> Self {
+        let (mut wire, _) = Self::connect_from(ip, addr).await;
+        wire.send.write_all(&[1]).await.unwrap();
+        wire
+    }
+
+    pub async fn connect_from(ip: IpAddr, addr: SocketAddr) -> (Self, [u8; 32]) {
         let client = tls::client_config().unwrap();
-        let endpoint = raw_client(client.config);
+        let endpoint = raw_client_from(ip, client.config);
         let conn = endpoint
             .connect(addr, tls::SERVER_NAME)
             .unwrap()
@@ -227,7 +249,11 @@ impl Wire {
 
     /// Runs the real handshake and returns when the host wants to be asked.
     pub async fn proven(addr: SocketAddr, identity: &Arc<DeviceIdentity>) -> Self {
-        let (mut wire, own_cert) = Self::connect(addr).await;
+        Self::proven_from(HOME, addr, identity).await
+    }
+
+    pub async fn proven_from(ip: IpAddr, addr: SocketAddr, identity: &Arc<DeviceIdentity>) -> Self {
+        let (mut wire, own_cert) = Self::connect_from(ip, addr).await;
         let mut exporter = [0u8; 32];
         wire.conn
             .export_keying_material(&mut exporter, EXPORTER_LABEL, b"")

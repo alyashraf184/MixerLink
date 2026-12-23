@@ -43,6 +43,11 @@ pub enum NetEvent {
     AuthFailed {
         addr: SocketAddr,
     },
+    /// Newcomers are being turned away because too many knock at once, or because `addr`
+    /// keeps connecting without a proof. Sent at most once per `NetLimits::door_notice_pause`.
+    DoorCrowded {
+        addr: SocketAddr,
+    },
     // --- joiner side ---
     Joined {
         me: PeerId,

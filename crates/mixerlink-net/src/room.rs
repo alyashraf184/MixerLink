@@ -3,7 +3,7 @@ use crate::frame::encode;
 use crate::host::HostShared;
 use crate::joiner::JoinerShared;
 use crate::link::Link;
-use crate::{BulkStream, NetError, Target, lock};
+use crate::{BulkStream, KnownHost, NetError, Target, lock};
 use core::fmt;
 use mixerlink_proto::codec::FrameKind;
 use mixerlink_proto::control::{ControlMsg, GoodbyeReason, PeerInfo, PeerStat, PeerStatus, Role};
@@ -87,7 +87,7 @@ impl Room {
     pub fn room_id(&self) -> RoomId {
         match &self.inner.side {
             Side::Host(room) => room.room_id,
-            Side::Joiner(room) => room.room_id,
+            Side::Joiner(room) => room.host.room,
         }
     }
 
@@ -96,6 +96,16 @@ impl Room {
         match &self.inner.side {
             Side::Host(room) => room.local_addr,
             Side::Joiner(room) => room.local_addr,
+        }
+    }
+
+    /// For a joiner: the host that proved itself. Pass it as [`crate::JoinConfig::expect`]
+    /// when coming back. `None` on the host itself.
+    #[must_use]
+    pub fn known_host(&self) -> Option<KnownHost> {
+        match &self.inner.side {
+            Side::Host(_) => None,
+            Side::Joiner(room) => Some(room.host),
         }
     }
 

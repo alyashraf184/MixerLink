@@ -16,6 +16,7 @@
 mod addrs;
 mod bulk;
 mod config;
+mod devices;
 pub mod discovery;
 mod error;
 mod event;
@@ -30,7 +31,7 @@ mod transport;
 
 pub use addrs::local_addrs;
 pub use bulk::BulkStream;
-pub use config::{HostConfig, JoinConfig, NetLimits, Rate};
+pub use config::{HostConfig, JoinConfig, KnownHost, NetLimits, Rate};
 pub use error::NetError;
 pub use event::{NetEvent, Target};
 pub use host::host;
