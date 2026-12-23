@@ -403,6 +403,7 @@ impl Coordinator {
         if old.jam_enabled && !self.config.jam_enabled {
             self.silence().await;
         }
+        self.keyboard_settings(old.keyboard.as_deref()).await;
         if old.scan_dirs != self.config.scan_dirs
             || old.fl_user_data_dir != self.config.fl_user_data_dir
         {

@@ -14,6 +14,7 @@ pub const DEFAULT_PORT: u16 = 47_820;
 const MAX_CONFIG_BYTES: usize = 256 * 1024;
 const MAX_SCAN_DIRS: usize = 32;
 const MAX_PATH_CHARS: usize = 1024;
+const MAX_KEYBOARD_CHARS: usize = 256;
 /// 4 TiB.
 const MAX_QUOTA_MIB: u32 = 4 * 1024 * 1024;
 
@@ -37,7 +38,12 @@ pub struct Config {
     /// Which groups of controls are synchronised.
     pub sync_groups: BTreeSet<ParamGroup>,
     pub start_in_dry_run: bool,
+    /// Whether live notes from others are played in this FL Studio.
     pub jam_enabled: bool,
+    /// Name of the MIDI keyboard whose notes are sent to the room. `None` = send no notes.
+    pub keyboard: Option<String>,
+    /// Also play it in this FL Studio, which usually cannot open the keyboard at the same time.
+    pub keyboard_plays_here: bool,
     /// Whether others may switch on recording, or arm a track for it, in this FL Studio.
     pub allow_remote_record: bool,
     /// Where accepted files go. `None` = `Documents\MixerLink`.
@@ -70,6 +76,8 @@ impl Default for Config {
                 .collect(),
             start_in_dry_run: false,
             jam_enabled: false,
+            keyboard: None,
+            keyboard_plays_here: true,
             allow_remote_record: false,
             asset_dir: None,
             max_file_mib: 500,
@@ -221,6 +229,14 @@ impl Config {
             (5..=60).contains(&self.sync_rate_hz),
             "sync_rate_hz",
             "must be between 5 and 60",
+        )?;
+        need(
+            self.keyboard.as_deref().is_none_or(|name| {
+                (1..=MAX_KEYBOARD_CHARS).contains(&name.chars().count())
+                    && !name.chars().any(is_forbidden_char)
+            }),
+            "keyboard",
+            "must be the name of a MIDI keyboard",
         )?;
         need(
             self.asset_dir.as_deref().is_none_or(path_ok),

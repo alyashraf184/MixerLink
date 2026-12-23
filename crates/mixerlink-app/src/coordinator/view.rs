@@ -2,7 +2,9 @@
 
 use super::Coordinator;
 use super::room::Live;
-use crate::api::{AppSnapshot, BridgeState, BridgeView, PeerView, PendingView, ScanView, SyncView};
+use crate::api::{
+    AppSnapshot, BridgeState, BridgeView, KeyboardView, PeerView, PendingView, ScanView, SyncView,
+};
 use mixerlink_fl_bridge::LinkState;
 use mixerlink_proto::control::Role;
 
@@ -26,6 +28,10 @@ impl Coordinator {
                 .cloned()
                 .collect(),
             bridge: self.bridge_view(),
+            keyboard: KeyboardView {
+                found: self.notes.found.clone(),
+                state: self.notes.state,
+            },
             sync: self.sync_view(live),
             activity,
             scan: ScanView {

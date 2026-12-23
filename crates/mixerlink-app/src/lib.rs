@@ -13,8 +13,8 @@
 //! # Jam (live notes)
 //!
 //! Notes from others are played in FL Studio when `jam_enabled` is on, and a host passes
-//! them on. MixerLink cannot *send* notes yet: the FL Studio script has no message that
-//! reports what the user plays, so there is nothing to send.
+//! them on. Own notes come straight from the MIDI keyboard named in `keyboard`, because
+//! FL Studio tells its scripts nothing about other keyboards.
 
 pub mod api;
 pub mod demo;

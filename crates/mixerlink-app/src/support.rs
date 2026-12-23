@@ -119,6 +119,8 @@ fn build(facts: &Facts, redactor: Redactor) -> Value {
             "groups": config.sync_groups.iter().map(|g| g.label()).collect::<Vec<_>>(),
             "dry_run_at_start": config.start_in_dry_run,
             "jam": config.jam_enabled,
+            "keyboard_chosen": config.keyboard.is_some(),
+            "keyboard_plays_here": config.keyboard_plays_here,
             "own_fl_folder": config.fl_user_data_dir.is_some(),
             "extra_plugin_folders": config.scan_dirs.len(),
         },

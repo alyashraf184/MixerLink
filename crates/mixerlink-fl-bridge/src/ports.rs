@@ -20,6 +20,15 @@ pub enum BridgeError {
     Midi(String),
 }
 
+/// Why a MIDI keyboard cannot be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum KeyboardError {
+    #[error("the MIDI keyboard is not plugged in")]
+    Missing,
+    #[error("the MIDI keyboard is used by another program")]
+    Busy,
+}
+
 /// Names of all MIDI ports on this computer.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PortList {
@@ -46,6 +55,15 @@ pub trait MidiPorts: Send + Sync + 'static {
     /// Opens both ports. `on_frame` must return quickly; it may get parts of a frame.
     /// Dropping the sink closes both ports.
     fn open(&self, on_frame: OnFrame) -> Result<Box<dyn FrameSink>, BridgeError>;
+    /// Listens to a keyboard, by its name in [`PortList::inputs`]. `on_message` gets one
+    /// message at a time and must return quickly. Dropping the result closes the keyboard.
+    fn open_keyboard(
+        &self,
+        _name: &str,
+        _on_message: OnFrame,
+    ) -> Result<Box<dyn Send>, KeyboardError> {
+        Err(KeyboardError::Missing)
+    }
 }
 
 /// Sends complete `F0 ... F7` frames. May block while the driver is busy.
@@ -128,5 +146,28 @@ impl MidiPorts for MidirPorts {
             output,
             _input: input,
         }))
+    }
+
+    fn open_keyboard(
+        &self,
+        name: &str,
+        mut on_message: OnFrame,
+    ) -> Result<Box<dyn Send>, KeyboardError> {
+        let mut input = input().map_err(|_| KeyboardError::Missing)?;
+        input.ignore(Ignore::All);
+        let port = input
+            .ports()
+            .into_iter()
+            .find(|p| input.port_name(p).is_ok_and(|n| n == name))
+            .ok_or(KeyboardError::Missing)?;
+        let connection = input
+            .connect(
+                &port,
+                CLIENT_NAME,
+                move |_time, bytes, _| on_message(bytes),
+                (),
+            )
+            .map_err(|_| KeyboardError::Busy)?;
+        Ok(Box::new(connection))
     }
 }

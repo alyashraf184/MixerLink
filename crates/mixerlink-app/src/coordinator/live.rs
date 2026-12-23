@@ -14,12 +14,12 @@ use mixerlink_net::Target;
 use mixerlink_proto::bridge::{Capabilities, Change};
 use mixerlink_proto::compat::Severity;
 use mixerlink_proto::control::{GoodbyeReason, Role};
-use mixerlink_proto::daw::{JamEvent, LockTarget, ParamKey};
+use mixerlink_proto::daw::{LockTarget, ParamKey};
 use mixerlink_proto::hlc::Hlc;
 use mixerlink_proto::sync_msg::{SyncMsg, SyncOp};
 use mixerlink_proto::{List, PeerId};
 use mixerlink_sync::{EditRecord, MAX_KEYS, SyncAction, SyncConfig, SyncEngine, split_ops};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -69,8 +69,6 @@ pub(super) struct Sync {
     snapshots_sent: HashMap<PeerId, Limiter>,
     /// The user was told that the engine's table is nearly full.
     warned_full: bool,
-    /// People whose live notes may still sound.
-    pub playing: HashSet<PeerId>,
     pub ops_in: u64,
     pub ops_out: u64,
     pub last_edit_ms: Option<u64>,
@@ -85,7 +83,6 @@ impl Sync {
             host_state: None,
             snapshots_sent: HashMap::new(),
             warned_full: false,
-            playing: HashSet::new(),
             ops_in: 0,
             ops_out: 0,
             last_edit_ms: None,
@@ -194,9 +191,7 @@ impl Coordinator {
             self.fl.values.clear();
             if was_connected {
                 self.warn("The link to FL Studio was lost.");
-                if let Some(live) = self.live_mut() {
-                    live.sync.playing.clear();
-                }
+                self.notes.fl_studio_lost();
             }
         }
         self.refresh_own_setup().await;
@@ -457,6 +452,9 @@ impl Coordinator {
         if !now.receives_edits() {
             self.silence().await;
         }
+        if !now.may_send_edits() {
+            self.notes.room_lost();
+        }
         if now.receives_edits() && !before.receives_edits() {
             // Until now nothing was written here, so ask before taking over anything.
             self.request_snapshot().await;
@@ -482,6 +480,7 @@ impl Coordinator {
         self.apply_pause();
         if paused {
             self.silence().await;
+            self.stop_sending_notes().await;
         }
         self.changed_now();
     }
@@ -543,45 +542,6 @@ impl Coordinator {
             self.notice(Severity::Info, "There was nothing to undo.");
         }
         self.changed_now();
-    }
-
-    // ----- live notes -----
-
-    async fn play(&mut self, from: PeerId, origin: PeerId, event: JamEvent) {
-        let may_play = self.config.jam_enabled && !self.paused && !self.dry_run;
-        let Some(live) = self.live_mut() else { return };
-        let origin = if live.is_host() { from } else { origin };
-        // A note can still be on its way when its player loses the right to play. Nobody
-        // would ever end it. Ending notes is always fine.
-        let may_start = live.peer(origin).is_some_and(|p| p.role.may_send_edits());
-        if !may_start && !matches!(event, JamEvent::NoteOff { .. } | JamEvent::AllNotesOff) {
-            return;
-        }
-        if live.is_host()
-            && let Some(net) = &live.net
-        {
-            let msg = SyncMsg::Jam { origin, event };
-            let _ = net.send_sync(Target::AllExcept(from), msg).await;
-        }
-        if !may_play || !live.my_role().receives_edits() {
-            return;
-        }
-        if event == JamEvent::AllNotesOff {
-            live.sync.playing.remove(&origin);
-        } else if may_start {
-            live.sync.playing.insert(origin);
-        }
-        self.bridge.jam(event).await;
-    }
-
-    /// Ends all live notes of others in the local FL Studio.
-    pub(super) async fn silence(&mut self) {
-        let playing = self
-            .live_mut()
-            .is_some_and(|live| live.sync.playing.drain().count() > 0);
-        if playing {
-            self.bridge.jam(JamEvent::AllNotesOff).await;
-        }
     }
 
     /// Host: says it once per room, because only a new room helps.

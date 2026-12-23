@@ -565,6 +565,7 @@ impl Coordinator {
                 self.audit(AuditKind::RoomClosed, None, "");
             }
             self.silence().await;
+            self.stop_sending_notes().await;
         }
         let net = match std::mem::replace(&mut self.stage, Stage::Idle) {
             Stage::Waiting(_, net) => Some(net),
@@ -609,6 +610,7 @@ impl Coordinator {
             return;
         }
         self.silence().await;
+        self.notes.room_lost();
         let now = Instant::now();
         if let Some(live) = self.live_mut() {
             live.net = None;
@@ -786,19 +788,11 @@ impl Coordinator {
         let role_before = live.peer(live.me).map(|p| p.role);
         live.roster = roster;
         live.give_colors();
-        // Whoever left or may no longer play cannot end their notes themselves.
-        let stuck_notes = live
-            .sync
-            .playing
-            .iter()
-            .any(|id| live.peer(*id).is_none_or(|p| !p.role.may_send_edits()));
         let role = live.my_role();
         if new_people {
             self.compare_setups();
         }
-        if stuck_notes {
-            self.silence().await;
-        }
+        self.end_stuck_notes().await;
         if role_before != Some(role) {
             self.my_role_changed(role_before, role).await;
         }

@@ -5,13 +5,15 @@
 //! visible changed. Slow work runs elsewhere and reports back with a [`Done`] message.
 //!
 //! * `room`: opening, joining, leaving, reconnecting, and the host's decisions
-//! * `live`: edits, snapshots, notes and everything about the FL Studio link
+//! * `live`: edits, snapshots and everything about the FL Studio link
+//! * `notes`: live notes, played by others and on the user's own keyboard
 //! * `files`: offers and transfers
 //! * `setup`: scans, comparison, checks, settings, backups, exports
 //! * `view`: turns the state into an `AppSnapshot`
 
 mod files;
 mod live;
+mod notes;
 mod room;
 mod setup;
 mod view;
@@ -24,7 +26,7 @@ use crate::published::Published;
 use crate::transfer::{Pulled, TransferError};
 use mixerlink_assets::{AssetError, Offered};
 use mixerlink_crypto::DeviceIdentity;
-use mixerlink_fl_bridge::{Bridge, BridgeEvent};
+use mixerlink_fl_bridge::{Bridge, BridgeEvent, Keyboard, KeyboardEvent};
 use mixerlink_net::{NetError, NetEvent, Room, discovery};
 use mixerlink_proto::compat::{AliasRule, CompatReport, Severity};
 use mixerlink_proto::control::Note;
@@ -157,6 +159,7 @@ pub(crate) struct Coordinator {
     done_rx: mpsc::Receiver<Done>,
     bridge: Arc<Bridge>,
     bridge_events: mpsc::Receiver<BridgeEvent>,
+    keyboard_events: mpsc::Receiver<KeyboardEvent>,
     identity: Arc<DeviceIdentity>,
     backup_store: Backups,
     logs: PathBuf,
@@ -167,6 +170,7 @@ pub(crate) struct Coordinator {
     aliases: Vec<AliasRule>,
     feed: Feed,
     fl: live::FlStudio,
+    notes: notes::LiveNotes,
     setup: setup::Setup,
 
     /// Raised for every new or abandoned attempt, so late answers can be recognised.
@@ -202,6 +206,11 @@ impl Coordinator {
             env!("CARGO_PKG_VERSION"),
             parts.options.bridge_timing,
         );
+        let (keyboard, keyboard_events) = Keyboard::start(
+            Arc::clone(&parts.options.ports),
+            parts.options.keyboard_every,
+        );
+        keyboard.listen_to(parts.config.keyboard.clone());
         let (done, done_rx) = mpsc::channel(DONE_QUEUE);
         let now = Instant::now();
         let mut this = Self {
@@ -215,6 +224,7 @@ impl Coordinator {
             done_rx,
             bridge: Arc::new(bridge),
             bridge_events,
+            keyboard_events,
             identity: parts.identity,
             backup_store: parts.backups,
             logs: parts.logs,
@@ -225,6 +235,7 @@ impl Coordinator {
             aliases: parts.aliases,
             feed: Feed::default(),
             fl: live::FlStudio::default(),
+            notes: notes::LiveNotes::new(keyboard),
             setup: setup::Setup::default(),
             attempt: 0,
             stage: room::Stage::Idle,
@@ -273,6 +284,7 @@ impl Coordinator {
                 }
                 event = next(&mut self.net_events) => self.net_event(event).await,
                 Some(event) = self.bridge_events.recv() => self.bridge_event(event).await,
+                Some(event) = self.keyboard_events.recv() => self.keyboard_event(event).await,
                 Some(done) = self.disk_done.recv() => self.job_done(done).await,
                 Some(done) = self.done_rx.recv() => self.job_done(done).await,
                 found = next(&mut self.found_events) => self.discovery(found),
@@ -399,6 +411,7 @@ impl Coordinator {
         let mut wake = Instant::now() + FAR_AWAY;
         let mut consider = |at: Option<Instant>| wake = at.map_or(wake, |at| at.min(wake));
         consider(self.publish_at);
+        consider(self.notes.wake_at());
         consider(self.has_stats().then_some(self.next_stats));
         consider(self.transfers_running().then_some(self.next_progress));
         for at in self.room_timers() {
@@ -409,6 +422,7 @@ impl Coordinator {
 
     async fn timers(&mut self) {
         let now = Instant::now();
+        self.send_knobs(now).await;
         if self.has_stats() && now >= self.next_stats {
             self.next_stats = now + STATS_EVERY;
             self.check_table();

@@ -35,7 +35,7 @@ to forward honestly (see `THREAT_MODEL.md`).
 | `mixerlink-proto` | Message types, limits, encoders. No I/O. | – |
 | `mixerlink-crypto` | Device key, certificates, room-code handshake. No I/O. | proto |
 | `mixerlink-scanner` | Finds FL Studio and plugins, builds the comparison. Never loads a plugin. | proto |
-| `mixerlink-fl-bridge` | MIDI ports, SysEx link state, script installer, fake FL Studio for tests. | proto |
+| `mixerlink-fl-bridge` | MIDI ports, SysEx link state, the user's MIDI keyboard, script installer, fake FL Studio for tests. | proto |
 | `mixerlink-sync` | Clocks, conflict rules, echo suppression. Pure logic. | proto |
 | `mixerlink-net` | QUIC rooms, admission, discovery, rate limits. | proto, crypto |
 | `mixerlink-assets` | File name sandbox, chunks, hashing, verified saving. | proto |

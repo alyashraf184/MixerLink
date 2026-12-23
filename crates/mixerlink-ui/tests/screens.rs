@@ -603,3 +603,27 @@ fn a_huge_comparison_stays_fast() {
         "one frame took {frame:?}"
     );
 }
+
+#[test]
+fn a_midi_keyboard_can_be_chosen() {
+    let mut snapshot = demo();
+    snapshot.config.keyboard = Some("Old Keys".into());
+    snapshot.keyboard.state = KeyboardState::Missing;
+    let mut window = Window::sized(snapshot, Screen::Settings, [1280.0, 2400.0]);
+    assert!(window.shows("This keyboard is not plugged in."));
+    assert!(window.shows("Also play it in my FL Studio"));
+    window
+        .harness
+        .get_by(|node| node.value().as_deref() == Some("Old Keys"))
+        .click();
+    window.settle();
+    window.click("Digital Piano");
+    // The old problem says nothing about the new keyboard.
+    assert!(!window.shows("This keyboard is not plugged in."));
+    match window.command("Save settings") {
+        AppCommand::SaveConfig(config) => {
+            assert_eq!(config.keyboard.as_deref(), Some("Digital Piano"));
+        }
+        other => panic!("{other:?}"),
+    }
+}

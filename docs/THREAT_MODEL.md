@@ -76,6 +76,7 @@ rights than allowed).
 | 17 | Somebody gives you a fake MixerLink | S, T | Releases come with SHA-256 checksums and a GitHub attestation (a signed statement about where the file was built). | `.github/workflows/release.yml` | **The programs are not signed** with a publisher certificate. Windows shows a warning, and you cannot tell from it whether the file is real. Download only from the project's GitHub page. |
 | 18 | The firewall rule lets in more than needed | E | One rule: only our exe, one UDP port, Private networks, local network only. | `scripts/setup_firewall.ps1` | A portable copy sits in a folder you can write to. A program running as you could replace the exe and use the rule. |
 | 19 | A plugin file on your PC is malicious, and the scan sets it off | E | The scanner reads version details as plain data. It never loads or starts a plugin. | `mixerlink-scanner::pe` | A bug in our file reader. Reads are limited in number and size. |
+| 20 | Privacy: somebody hears what you play | I | MixerLink opens no MIDI keyboard until you choose one in the settings. Notes leave your PC only while you are in a room, not paused, and Co-op or Host. | `mixerlink-fl-bridge::keyboard`, `mixerlink-app` | The choice is remembered, so the next room hears you too. Choose "Do not send notes" to stop. |
 
 ## Not covered
 

@@ -64,8 +64,14 @@ These follow within the session, if your FL Studio version supports them. The FL
 
 When two people move the same fader, the last move wins, for everybody.
 
-**Live notes** plays notes from others in your FL Studio. It is off at first, and it carries notes, not sound. MixerLink cannot
-send your own notes yet, because the FL Studio script does not see what you play.
+**Live notes** lets you play together on your MIDI keyboards. It carries notes, not sound, and it is off at first.
+
+- To hear others, switch on *Play live notes from others*. The notes sound on the channel that is selected in your FL Studio.
+- To send your own, choose your keyboard under *MIDI keyboard to send notes from*. You need the role Co-op or Host.
+
+Most keyboards can serve only one program at a time. If MixerLink says that another program uses it, open Options > MIDI
+settings in FL Studio, click your keyboard under *Input* and switch *Enable* off. MixerLink then plays your notes in FL Studio
+itself. Pitch bend is not sent. Expect a small delay for the others: it is good for sketching ideas, not for a tight duet.
 
 **Let others start recording** is off at first. While it is off, nobody else can switch on Record or arm a track in your
 FL Studio. That matters if a microphone is set up there.

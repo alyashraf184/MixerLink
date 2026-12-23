@@ -228,6 +228,8 @@ const MY_DEVICE: DeviceId = DeviceId([0xA1; 32]);
 impl State {
     fn new(started_unix_ms: u64) -> Self {
         let config = Config {
+            jam_enabled: true,
+            keyboard: Some("Digital Piano".into()),
             display_name: DisplayName::clean("Mika Sol"),
             sample_rate: Some(48_000),
             buffer_size: Some(512),
@@ -243,6 +245,10 @@ impl State {
                 frames_in: 18_204,
                 frames_out: 9_377,
                 frames_bad: 3,
+            },
+            keyboard: KeyboardView {
+                found: vec!["Launchkey Mini MK3 MIDI".into(), "Digital Piano".into()],
+                state: KeyboardState::Ready,
             },
             sync: SyncView {
                 locks: vec![LockTarget::MixerTrack(1)],

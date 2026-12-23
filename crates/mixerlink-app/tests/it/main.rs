@@ -4,6 +4,7 @@
 
 mod common;
 mod files;
+mod notes;
 mod room;
 mod security;
 mod sync;

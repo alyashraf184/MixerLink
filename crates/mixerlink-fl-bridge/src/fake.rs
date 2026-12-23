@@ -4,7 +4,9 @@
 //! Studio, and can misbehave on request. Used by tests, the simulator and the demo.
 
 use crate::collector::Collector;
-use crate::ports::{BridgeError, FROM_FL, FrameSink, MidiPorts, OnFrame, PortList, TO_FL};
+use crate::ports::{
+    BridgeError, FROM_FL, FrameSink, KeyboardError, MidiPorts, OnFrame, PortList, TO_FL,
+};
 use mixerlink_proto::bridge::{
     BridgeMsg, BridgeText, Capabilities, Change, RejectReason, batch_changes, feature,
 };
@@ -224,6 +226,11 @@ struct State {
     longest_note: Duration,
     hints: Vec<String>,
     applied: u64,
+    /// Name of the MIDI keyboard that is plugged in.
+    keyboard: Option<String>,
+    keyboard_busy: bool,
+    keyboard_opening: u64,
+    on_key: Option<OnFrame>,
 }
 
 /// See the module documentation. Clones share the same pretend FL Studio.
@@ -270,6 +277,10 @@ impl FakeFl {
             longest_note: LONGEST_NOTE,
             hints: Vec::new(),
             applied: 0,
+            keyboard: None,
+            keyboard_busy: false,
+            keyboard_opening: 0,
+            on_key: None,
         })))
     }
 
@@ -350,6 +361,32 @@ impl FakeFl {
         let mut s = self.lock();
         s.end_old_notes();
         s.held_notes.keys().copied().collect()
+    }
+
+    // ------------------------------------------------------------ the MIDI keyboard
+
+    pub fn plug_keyboard(&self, name: &str) {
+        self.lock().keyboard = Some(name.to_owned());
+    }
+
+    pub fn unplug_keyboard(&self) {
+        let mut s = self.lock();
+        (s.keyboard, s.on_key) = (None, None);
+    }
+
+    /// Another program uses the keyboard.
+    pub fn set_keyboard_busy(&self, busy: bool) {
+        self.lock().keyboard_busy = busy;
+    }
+
+    /// The keyboard sends one MIDI message. Returns false if nobody listens.
+    pub fn press_key(&self, message: &[u8]) -> bool {
+        let mut s = self.lock();
+        let Some(on_key) = &mut s.on_key else {
+            return false;
+        };
+        on_key(message);
+        true
     }
 
     #[must_use]
@@ -601,6 +638,20 @@ impl State {
     }
 }
 
+struct FakeKeyboard {
+    fl: FakeFl,
+    opening: u64,
+}
+
+impl Drop for FakeKeyboard {
+    fn drop(&mut self) {
+        let mut s = self.fl.lock();
+        if s.keyboard_opening == self.opening {
+            s.on_key = None;
+        }
+    }
+}
+
 struct FakeSink {
     fl: FakeFl,
     opening: u64,
@@ -634,12 +685,32 @@ impl Drop for FakeSink {
 
 impl MidiPorts for FakeFl {
     fn list(&self) -> Result<PortList, BridgeError> {
-        let exist = self.lock().ports_exist;
-        let named = |name: &str| exist.then(|| name.to_owned()).into_iter().collect();
+        let s = self.lock();
+        let named = |name: &str| s.ports_exist.then(|| name.to_owned()).into_iter();
         Ok(PortList {
-            inputs: named(FROM_FL),
-            outputs: named(TO_FL),
+            inputs: named(FROM_FL).chain(s.keyboard.clone()).collect(),
+            outputs: named(TO_FL).collect(),
         })
+    }
+
+    fn open_keyboard(
+        &self,
+        name: &str,
+        on_message: OnFrame,
+    ) -> Result<Box<dyn Send>, KeyboardError> {
+        let mut s = self.lock();
+        if s.keyboard.as_deref() != Some(name) {
+            return Err(KeyboardError::Missing);
+        }
+        if s.keyboard_busy {
+            return Err(KeyboardError::Busy);
+        }
+        s.keyboard_opening += 1;
+        s.on_key = Some(on_message);
+        Ok(Box::new(FakeKeyboard {
+            fl: self.clone(),
+            opening: s.keyboard_opening,
+        }))
     }
 
     fn open(&self, on_frame: OnFrame) -> Result<Box<dyn FrameSink>, BridgeError> {

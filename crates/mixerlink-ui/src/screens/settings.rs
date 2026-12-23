@@ -8,7 +8,7 @@ use crate::theme::{self, Palette, S3, S4};
 use crate::widgets::{self, Btn, safe};
 use egui::{CentralPanel, ComboBox, Frame, Margin, Panel, ScrollArea, Slider, Ui, Vec2};
 use mixerlink_app::Config;
-use mixerlink_app::api::AppCommand;
+use mixerlink_app::api::{AppCommand, KeyboardState};
 use mixerlink_proto::control::DisplayName;
 use mixerlink_proto::daw::ParamGroup;
 use mixerlink_proto::limits::MAX_DISPLAY_NAME;
@@ -171,6 +171,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
                     widgets::card(ui, |ui| you(ui, draft));
                     widgets::card(ui, |ui| rooms(ui, draft));
                     widgets::card(ui, |ui| live_sync(ui, draft));
+                    widgets::card(ui, |ui| live_notes(ui, cx, draft));
                 } else {
                     widgets::card(ui, |ui| look(ui, draft));
                     widgets::card(ui, |ui| received_files(ui, cx, draft));
@@ -307,9 +308,6 @@ fn live_sync(ui: &mut Ui, draft: &mut Draft) {
     widgets::switch(ui, &mut config.start_in_dry_run, "Start in preview only").on_hover_text(
         "Incoming edits are listed but not applied until you switch this off in the live session.",
     );
-    widgets::switch(ui, &mut config.jam_enabled, "Play live notes from others").on_hover_text(
-        "Notes that others send are played in your FL Studio. Your own notes cannot be sent yet.",
-    );
     widgets::switch(
         ui,
         &mut config.allow_remote_record,
@@ -318,6 +316,59 @@ fn live_sync(ui: &mut Ui, draft: &mut Draft) {
     .on_hover_text(
         "Off: nobody else can switch on Record or arm a track in your FL Studio. If your microphone is set up there, it could be recorded.",
     );
+}
+
+/// What to say about the chosen keyboard. `None` while the engine has not opened it yet.
+fn keyboard_problem(cx: &Cx<'_>, wanted: Option<&String>) -> Option<&'static str> {
+    if wanted.is_none() || cx.snap.config.keyboard.as_ref() != wanted {
+        return None;
+    }
+    match cx.snap.keyboard.state {
+        KeyboardState::Off | KeyboardState::Ready => None,
+        KeyboardState::Missing => Some("This keyboard is not plugged in."),
+        KeyboardState::Busy => Some(
+            "Another program uses this keyboard, probably FL Studio. Switch it off there under Options > MIDI settings.",
+        ),
+    }
+}
+
+fn live_notes(ui: &mut Ui, cx: &Cx<'_>, draft: &mut Draft) {
+    const NOBODY: &str = "Do not send notes";
+    let config = &mut draft.config;
+    widgets::card_heading(ui, "Live notes", "Notes only, no sound.");
+    widgets::switch(ui, &mut config.jam_enabled, "Play live notes from others")
+        .on_hover_text("They sound on the selected channel in your FL Studio.");
+    let problem = keyboard_problem(cx, config.keyboard.as_ref());
+    widgets::field(
+        ui,
+        "MIDI keyboard to send notes from",
+        "Everybody in the room can hear what you play on it, if they switched live notes on.",
+        problem,
+        |ui| {
+            let shown = config.keyboard.as_deref().unwrap_or(NOBODY).to_owned();
+            ComboBox::from_id_salt("keyboard")
+                .width(260.0_f32.min(ui.available_width()))
+                .truncate()
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut config.keyboard, None, NOBODY);
+                    for name in &cx.snap.keyboard.found {
+                        ui.selectable_value(&mut config.keyboard, Some(name.clone()), name);
+                    }
+                })
+                .response
+        },
+    );
+    if config.keyboard.is_some() {
+        widgets::switch(
+            ui,
+            &mut config.keyboard_plays_here,
+            "Also play it in my FL Studio",
+        )
+        .on_hover_text(
+            "While MixerLink listens to the keyboard, FL Studio usually cannot. So MixerLink plays the notes there, on the selected channel. FL Studio must be linked.",
+        );
+    }
 }
 
 fn look(ui: &mut Ui, draft: &mut Draft) {

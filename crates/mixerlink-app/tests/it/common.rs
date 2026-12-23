@@ -80,6 +80,7 @@ impl Pc {
                 retry_min: Duration::from_millis(20),
                 ..Timing::default()
             },
+            keyboard_every: Duration::from_millis(20),
             scan_roots: Some(ScanRoots {
                 fl_programs: Vec::new(),
                 fl_user_data: vec![self.path("FL Studio")],

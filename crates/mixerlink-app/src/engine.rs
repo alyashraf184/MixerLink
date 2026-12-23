@@ -8,7 +8,7 @@ use crate::published::Published;
 use crate::{AppError, LogLevel, logging};
 use mixerlink_crypto::DeviceIdentity;
 use mixerlink_fl_bridge::{
-    BridgeError, FrameSink, MidiPorts, MidirPorts, OnFrame, PortList, TO_FL, Timing,
+    BridgeError, FrameSink, LOOK_EVERY, MidiPorts, MidirPorts, OnFrame, PortList, TO_FL, Timing,
 };
 use mixerlink_proto::DeviceId;
 use mixerlink_proto::compat::Severity;
@@ -41,6 +41,8 @@ pub struct EngineOptions {
     pub data_dir: Option<PathBuf>,
     pub ports: Arc<dyn MidiPorts>,
     pub bridge_timing: Timing,
+    /// How often to look for MIDI keyboards.
+    pub keyboard_every: Duration,
     /// Where to look for FL Studio and plugins. `None` = on this PC.
     pub scan_roots: Option<ScanRoots>,
     /// Address for hosting, instead of all network cards and the port in the settings.
@@ -72,6 +74,7 @@ impl Default for EngineOptions {
             data_dir: None,
             ports: Arc::new(MidirPorts),
             bridge_timing: Timing::default(),
+            keyboard_every: LOOK_EVERY,
             scan_roots: None,
             bind: None,
             port: None,

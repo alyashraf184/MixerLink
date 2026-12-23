@@ -3,6 +3,7 @@
 //! A front end reads an immutable [`AppSnapshot`] as often as it likes and sends
 //! [`AppCommand`]s. It never touches the network, FL Studio or the disk itself.
 
+pub use mixerlink_fl_bridge::KeyboardState;
 use mixerlink_proto::bridge::Capabilities;
 use mixerlink_proto::compat::{AliasRule, CompatReport, Severity};
 use mixerlink_proto::control::{DisplayName, FileOffer, Note, PeerStatus, Role, RoomName};
@@ -43,6 +44,7 @@ pub struct AppSnapshot {
     pub pending: Vec<PendingView>,
     pub discovered: Vec<DiscoveredRoom>,
     pub bridge: BridgeView,
+    pub keyboard: KeyboardView,
     pub sync: SyncView,
     /// Newest last, at most [`MAX_ACTIVITY`].
     pub activity: Arc<Vec<ActivityItem>>,
@@ -149,6 +151,14 @@ pub struct BridgeView {
     pub frames_out: u64,
     /// Damaged or foreign frames that were ignored.
     pub frames_bad: u64,
+}
+
+/// The MIDI keyboard for sending live notes. [`Config::keyboard`] says which one is wanted.
+#[derive(Debug, Clone, Default)]
+pub struct KeyboardView {
+    /// Names of the keyboards that are plugged in.
+    pub found: Vec<String>,
+    pub state: KeyboardState,
 }
 
 #[derive(Debug, Clone, Default)]
