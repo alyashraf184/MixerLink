@@ -215,7 +215,7 @@ class Session:
     def _forget_project(self):
         """Drops everything we believed about the open project."""
         self.shadow = {}
-        self.written = {}               # key -> (value we wrote, deadline)
+        self.written = {}               # key -> (value we wrote, deadline, value before)
         self.guards = {}                # channel -> guard when its values were read
         self.known_channels = None
         self.soloed = {tag: set() for tag in _MUTE_SOLO}
@@ -462,6 +462,7 @@ class Session:
                 self._reject(key, codec.FAILED)
             return
         reason = self.fl.check(key, guard, value)
+        before = self.fl.read(key)
         if reason is None:
             reason = self.fl.write(key, value)
         if reason is not None:
@@ -473,7 +474,7 @@ class Session:
         now_there = self.fl.read(key)
         self._remember(key, value if now_there is None else now_there)
         if not same_value(key, now_there, value):
-            self.written[key] = (value, self.clock() + ECHO_WINDOW)
+            self.written[key] = (value, self.clock() + ECHO_WINDOW, before)
         else:
             self.written.pop(key, None)
         if key[0] == codec.TRANSPORT:
@@ -481,15 +482,16 @@ class Session:
 
     def _check_written(self, now):
         """Reports edits that FL Studio accepted but never carried out."""
-        for key in [k for k, (_, deadline) in self.written.items() if now > deadline]:
-            value, _ = self.written.pop(key)
+        for key in [k for k, entry in self.written.items() if now > entry[1]]:
+            value, _, before = self.written.pop(key)
             current = self.fl.read(key)
             if key == _SONG_POSITION or current is None:
                 continue
             if close_enough(key, current, value):
                 self._remember(key, current)
-            elif same_value(key, current, self.shadow.get(key)):
+            elif same_value(key, current, before):
                 self._reject(key, codec.FAILED)
+            # Otherwise it moved, but only to the nearest step that this knob has.
 
     # ------------------------------------------------------------ noticing local edits
 

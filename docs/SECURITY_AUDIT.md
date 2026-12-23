@@ -428,7 +428,8 @@ statement about where the file was built, and the guide does not mention it.
 
 ## Not covered
 
-* **Real FL Studio, loopMIDI and two real PCs.** Wi-Fi, firewall behaviour and address takeover were not tried.
+* **Two real PCs.** Wi-Fi, firewall behaviour and address takeover were not tried. The attacks used a simulated FL Studio. The
+  real one was only tried with honest edits.
 * **The windows of the app** were read, not clicked through.
 * **Installers and scripts** were read, not run. The GitHub workflows were not run.
 * **`crates/mixerlink-sim` and `fuzz/`**, and long tests of memory use or random data.

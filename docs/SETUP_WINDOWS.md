@@ -83,9 +83,13 @@ are there, they are backed up to `%LOCALAPPDATA%\MixerLink\backups\fl-script` fi
 3. In the **Input** list, click `MixerLink-ToFL`.
    * Switch on **Enable**.
    * Set **Controller type** to `MixerLink`.
-   * Set **Port** to a number nothing else uses, for example `77`.
+   * Set **Port** to a number nothing else uses, for example `77`. Drag the number up or down with the mouse. The mouse
+     wheel changes it by one.
 4. In the **Output** list, click `MixerLink-FromFL` and set the **same** port number, `77`.
    The equal number is how FL Studio knows that the two belong together.
+   * **Check this even if FL Studio has filled in everything by itself.** It often finds the script alone, but gives the
+     number to the output `MixerLink-ToFL`. That is the wrong cable: FL Studio's answers never reach MixerLink. Only
+     `MixerLink-FromFL` may have the number of the input.
 5. Start MixerLink. The FL Studio page should show **Connected**.
 
 ## 6. Host only: let others reach your PC
@@ -147,6 +151,9 @@ output, never as an input.
 
 * `MixerLink` is not in the Controller type list: run step 4 again, then restart FL Studio.
 * The input is not enabled, or the port numbers of input and output differ: check step 5.
+* The output `MixerLink-ToFL` has the input's number. It belongs to the output `MixerLink-FromFL`: see step 5.
+* You have just updated the script: close FL Studio and start it again. The button **Update MIDI scripts** does not load
+  it, because that button only looks for updates on the internet.
 * Open **View > Script output** in FL Studio. If there is an error in red, copy it into a bug report.
 
 ### Nobody can join my room

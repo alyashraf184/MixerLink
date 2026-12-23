@@ -56,6 +56,8 @@ class FakeStudio:
         self.call_cost = 0.0    # fake seconds every FL call takes
         self.calls = 0
         self.hidden_channels = 0
+        self.knob_steps = 0  # some plugin knobs have fixed steps, 0 = smooth
+        self.pitch_bug = False  # True behaves like the real FL Studio 24.1.2
         self.new_project()
 
     def new_project(self):
@@ -165,8 +167,14 @@ class FakeStudio:
                 return "MIDI CC #%d" % (p - 4096)
             return "Knob %d" % p if p < 200 else ""
 
-        def set_param(value, p, i, slot=-1, pickup=0, g=False):
-            host(i, slot, g)[1][p] = value
+        def set_param(value, p, i, slot=-1, pickup=None, g=False):
+            if pickup != 0:
+                return  # The real FL Studio 24.1.2 then ignores most calls, without an error.
+            knobs = self.knob_steps
+            host(i, slot, g)[1][p] = round(value * knobs) / knobs if knobs else value
+
+        def old_set_param(value, p, i, slot=-1):
+            set_param(value, p, i, slot, 0)
 
         def tempo_event(event, value, flags):
             assert event == 777
@@ -178,8 +186,11 @@ class FakeStudio:
             self.metronome = not self.metronome
 
         def set_track(field):
-            return lambda i, v, pickup=0: setattr(
-                self.tracks[i], field, self.rounded(v) if field == "volume" else v)
+            if new_api and field in ("volume", "pan", "separation"):
+                # The last argument is the pickup mode. Only 0 writes in every case.
+                return lambda i, v, pickup: setattr(
+                    self.tracks[i], field, self.rounded(v) if field == "volume" else v)
+            return lambda i, v: setattr(self.tracks[i], field, v)
 
         def track_get(field):
             return lambda i, mode=0: getattr(self.tracks[i], field)
@@ -224,6 +235,12 @@ class FakeStudio:
                 def set_eq(i, b, v, w=what):
                     self.tracks[i].eq[w][b] = v
                 mixer["setEq" + what] = set_eq
+
+        def get_pitch(i, *extra):
+            if extra and self.pitch_bug:
+                raise SystemError("More keyword list entries (3) than format specifiers (2)")
+            return channel(i, extra[1] if len(extra) > 1 else False).pitch
+
         channels = {
             "channelCount": lambda mode=0: (len(self.channels) if mode
                                             else len(self.channels) - self.hidden_channels),
@@ -231,7 +248,7 @@ class FakeStudio:
             "setChannelVolume": set_channel_volume,
             "getChannelPan": getter("pan"),
             "setChannelPan": lambda i, v, p=0, g=False: setattr(channel(i, g), "pan", v),
-            "getChannelPitch": lambda i, m=0, g=False: channel(i, g).pitch,
+            "getChannelPitch": get_pitch,
             "setChannelPitch": lambda i, v, u=0, p=0, g=False: setattr(channel(i, g), "pitch", v),
             "isChannelMuted": getter("muted"),
             "isChannelSolo": getter("solo"),
@@ -295,7 +312,7 @@ class FakeStudio:
                 "getParamCount": lambda i, slot=-1, g=False: len(host(i, slot, g)[1]),
                 "getParamName": param_name,
                 "getParamValue": lambda p, i, slot=-1, g=False: host(i, slot, g)[1][p],
-                "setParamValue": set_param,
+                "setParamValue": set_param if new_api else old_set_param,
             },
             "general": {
                 "getVersion": lambda: self.api_version,

@@ -11,7 +11,8 @@ It is an independent project. **It is not affiliated with or endorsed by Image-L
 **Version 0.1.0, in development. There is no release yet.** This is a rewrite in Rust of an older Electron prototype.
 
 * This README describes what version 0.1.0 is designed to do. It does not say that every part is finished.
-* Automated tests use a simulated FL Studio.
+* Automated tests use a simulated FL Studio. Most live actions were also tried by hand in one real version, 24.1.2. The
+  [capability matrix](docs/CAPABILITY_MATRIX.md) says which. Two PCs with two real FL Studios have not been tried yet.
 * No outside security expert has reviewed it. Use it only with people you trust, on your own network, and work on a copy of your project.
 
 ## What it does

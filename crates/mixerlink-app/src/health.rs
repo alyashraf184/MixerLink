@@ -180,7 +180,7 @@ pub(crate) fn script_link(link: Option<LinkState>) -> HealthCheck {
             HealthState::Warning,
             "Waiting for FL Studio to answer.",
             Some(
-                "In FL Studio open Options > MIDI settings. Enable the input MixerLink-ToFL, set its controller type to MixerLink, and give it the same port number as the output MixerLink-FromFL.",
+                "In FL Studio open Options > MIDI settings. Enable the input MixerLink-ToFL, set its controller type to MixerLink, and give it the same port number as the output MixerLink-FromFL. FL Studio sometimes gives that number to the output MixerLink-ToFL by itself, which is wrong.",
             ),
         ),
         Some(LinkState::PortsMissing | LinkState::PortsBusy) => result(

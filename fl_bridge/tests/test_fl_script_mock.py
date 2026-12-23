@@ -386,6 +386,17 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(rejected(rig.run(0.1)),
                          [((codec.MIXER_PLUGIN, 2, 3, 5), codec.OUT_OF_RANGE)])
 
+    def test_a_knob_with_steps_is_not_reported_as_failed(self):
+        rig = Rig()
+        rig.fl.knob_steps = 7
+        rig.fl.tracks[2].slots[4] = ["Fruity Limiter", [0.0] * 10]
+        rig.connect()
+        slot = (codec.MIXER_PLUGIN, 2, 3, 4)
+        rig.set(slot, 0.4)
+        messages = rig.run(2.0)
+        self.assertAlmostEqual(rig.fl.tracks[2].slots[4][1][3], 3 / 7)
+        self.assertEqual((rejected(messages), changes(messages)), ([], {}))
+
     def test_a_missing_guard_is_refused(self):
         """SA-10: guard 0 must not mean "do not check"."""
         rig = Rig()
@@ -650,10 +661,32 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(rejected(rig.run(2.0)), [((CHAN, 1, 7, 0), codec.UNSUPPORTED)])
         self.assertEqual(rig.fl.tempo, 99.0)
         self.assertTrue(rig.fl.channels[1].muted)
+        # These old functions do not know the pickup argument.
+        rig.set((MIX, 3, 0, 0), 0.25)
+        rig.set((codec.CHANNEL_PLUGIN, 3, 0, 0), 0.75)
+        self.assertEqual(rejected(rig.run(2.0)), [])
+        self.assertEqual(rig.fl.tracks[3].volume, 0.25)
+        self.assertEqual(rig.fl.channels[3].params[0], 0.75)
         # Channel numbers would be wrong while a group filter hides some, so nothing happens.
         rig.fl.hidden_channels = 2
         rig.set((CHAN, 0, 0, 0), 0.1)
         self.assertEqual(rejected(rig.run(1.0)), [((CHAN, 0, 0, 0), codec.OUT_OF_RANGE)])
+
+    def test_pitch_works_despite_the_bug_in_fl_studio(self):
+        pitch = (CHAN, 1, 2, 0)
+        rig = Rig()
+        rig.fl.pitch_bug = True
+        rig.fl.channels[1].pitch = 0.25
+        self.assertEqual(state(rig.connect()[1])[pitch], 0.25)
+        rig.set(pitch, 0.5)
+        self.assertEqual(rejected(rig.run(2.0)), [])
+        self.assertEqual(rig.fl.channels[1].pitch, 0.5)
+        rig.fl.channels[1].pitch = -0.5
+        self.assertEqual(changes(rig.run(2.0)), {pitch: -0.5})
+        # The only call that works would now read another channel, so nothing is reported.
+        rig.fl.hidden_channels = 1
+        rig.fl.channels[2].pitch = 0.75
+        self.assertEqual(changes(rig.run(2.0)), {})
 
     def test_almost_nothing_available(self):
         names = [n + "." + f for n, functions in ml_mock_fl.FakeStudio()._build().items()

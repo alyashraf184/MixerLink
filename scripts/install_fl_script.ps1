@@ -116,7 +116,7 @@ try {
     if ($WhatIfPreference) {
         Write-Host 'Nothing was changed (-WhatIf).'
     } elseif ($changed -gt 0) {
-        Write-Host 'Done. Restart FL Studio, or press "Update MIDI scripts" in its MIDI settings.'
+        Write-Host 'Done. If FL Studio is open, close it and start it again. Only then does it load the new script.'
     } else {
         Write-Host 'Done. Everything was already in place.'
     }

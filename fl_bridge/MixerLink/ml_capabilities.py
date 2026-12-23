@@ -31,6 +31,7 @@ F_SELECTION = 1 << 16
 # From this API version on, channel functions accept "count all channels, not only
 # the visible group" as their last argument.
 GLOBAL_INDEX_API = 33
+NO_PICKUP = 0           # midi.PIM_None
 SONG_TICKS = 2          # midi.SONGLENGTH_ABSTICKS
 FPT_METRONOME = 110     # midi.FPT_Metronome
 FULL_VST_PARAMS = 4240  # VSTs report this many; the last 144 are MIDI controllers
@@ -46,6 +47,19 @@ def _load(name):
 
 def _has(module, *names):
     return module is not None and all(hasattr(module, n) for n in names)
+
+
+def _at_once(put, *args):
+    """Calls a function of FL Studio that takes a pickup mode as its last argument.
+
+    "Pickup" means that a control ignores new values until they pass its current one. It is
+    made for real knobs. Without the argument, FL Studio 24.1.2 does this for plugins in the
+    mixer: the call seems to work, but nothing happens.
+    """
+    try:
+        put(*args, NO_PICKUP)
+    except TypeError:
+        put(*args)  # an old version without this argument
 
 
 def _color(value):
@@ -73,6 +87,7 @@ class FlStudio:
 
         self.api_version = self._quiet(0, lambda: int(self.general.getVersion()))
         self.global_index = self.api_version >= GLOBAL_INDEX_API
+        self.plain_pitch = False
         # (tag, parameter) -> function(a, c) reading, function(a, c, value) writing
         self._readers = {}
         self._writers = {}
@@ -132,10 +147,10 @@ class FlStudio:
             return
         if _has(m, "getTrackVolume", "setTrackVolume"):
             self._add(tag, 0, lambda a, c: float(m.getTrackVolume(a)),
-                      lambda a, c, v: m.setTrackVolume(a, v))
+                      lambda a, c, v: _at_once(m.setTrackVolume, a, v))
         if _has(m, "getTrackPan", "setTrackPan"):
             self._add(tag, 1, lambda a, c: float(m.getTrackPan(a)),
-                      lambda a, c, v: m.setTrackPan(a, v))
+                      lambda a, c, v: _at_once(m.setTrackPan, a, v))
         if _has(m, "isTrackMuted", "muteTrack"):
             self._add(tag, 2, lambda a, c: bool(m.isTrackMuted(a)),
                       lambda a, c, v: self._switch(m.isTrackMuted, m.muteTrack, a, v))
@@ -148,7 +163,7 @@ class FlStudio:
                                                    lambda: m.armTrack(a), v))
         if _has(m, "getTrackStereoSep", "setTrackStereoSep"):
             self._add(tag, 5, lambda a, c: float(m.getTrackStereoSep(a)),
-                      lambda a, c, v: m.setTrackStereoSep(a, v))
+                      lambda a, c, v: _at_once(m.setTrackStereoSep, a, v))
         if _has(m, "getTrackName", "setTrackName"):
             self._add(tag, 6, lambda a, c: _name(m.getTrackName(a)),
                       lambda a, c, v: m.setTrackName(a, v))
@@ -178,7 +193,7 @@ class FlStudio:
             self._add(tag, 1, lambda a, c: float(ch.getChannelPan(a, *g)),
                       lambda a, c, v: ch.setChannelPan(a, v, *mode_g))
         if _has(ch, "getChannelPitch", "setChannelPitch"):
-            self._add(tag, 2, lambda a, c: float(ch.getChannelPitch(a, *mode_g)),
+            self._add(tag, 2, lambda a, c: self._read_pitch(a),
                       lambda a, c, v: ch.setChannelPitch(a, v, *pitch_g))
         if _has(ch, "isChannelMuted", "muteChannel"):
             self._add(tag, 3, lambda a, c: bool(ch.isChannelMuted(a, *g)),
@@ -195,6 +210,19 @@ class FlStudio:
         if _has(ch, "getTargetFxTrack", "setTargetFxTrack"):
             self._add(tag, 7, lambda a, c: int(ch.getTargetFxTrack(a, *g)),
                       lambda a, c, v: ch.setTargetFxTrack(a, v, *g))
+
+    def _read_pitch(self, index):
+        ch = self.channels
+        if self.global_index and not self.plain_pitch:
+            try:
+                return float(ch.getChannelPitch(index, 0, True))
+            except SystemError:
+                # FL Studio 24.1.2 has a bug: this function fails with more than one argument.
+                self.plain_pitch = True
+        if int(ch.channelCount(0)) != int(ch.channelCount(1)):
+            # With one argument it counts visible channels only, so it could be another one.
+            raise LookupError("a group filter hides channels")
+        return float(ch.getChannelPitch(index))
 
     def _add_patterns(self):
         p, tag = self.patterns, codec.PATTERN
@@ -443,8 +471,10 @@ class FlStudio:
 
     def _write_plugin(self, host, param, value):
         index, slot, g = self._plugin_args(host)
-        extra = (0,) + g if g else ()
-        self.plugins.setParamValue(value, param, index, slot, *extra)
+        if g:
+            self.plugins.setParamValue(value, param, index, slot, NO_PICKUP, *g)
+        else:
+            _at_once(self.plugins.setParamValue, value, param, index, slot)
 
     # ------------------------------------------------------------ any control
 
