@@ -18,15 +18,11 @@ mixerlink-fl-bridge.workspace = true
 mixerlink-sync.workspace = true
 mixerlink-net.workspace = true
 mixerlink-assets.workspace = true
-mixerlink-store.workspace = true
-mixerlink-app.workspace = true
 tokio.workspace = true
+quinn.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 clap.workspace = true
 anyhow.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
-
-[dev-dependencies]
-criterion.workspace = true
