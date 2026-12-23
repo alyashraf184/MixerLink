@@ -1,0 +1,90 @@
+# Runs on every push to main and every pull request. Uses the same script as on your own PC.
+# Actions are pinned to an exact commit: a tag can be moved to other code, a commit cannot.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: powershell
+
+jobs:
+  rust:
+    name: Format, lint, test
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust version from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: .\scripts\run_checks.ps1 -Only fmt,clippy,test
+
+  scripts:
+    name: FL Studio script and PowerShell scripts
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Python tests, and script tests in Windows PowerShell 5.1
+        run: .\scripts\run_checks.ps1 -Only python,scripts
+      - name: Script tests in PowerShell 7
+        shell: pwsh
+        run: .\scripts\run_checks.ps1 -Only scripts
+
+  libraries:
+    name: Licences and known security problems
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo install --locked cargo-deny@0.22.3 cargo-audit@0.23.0
+      - run: .\scripts\run_checks.ps1 -Only deny,audit
+
+  release-build:
+    name: Release build
+    needs: [rust, scripts]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo install --locked cargo-cyclonedx@0.5.10
+      - run: .\scripts\build_release.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MixerLink-test-build
+          path: |
+            dist/*.zip
+            dist/*.exe
+            dist/*.json
+            dist/*.txt
+          if-no-files-found: error
+          retention-days: 7

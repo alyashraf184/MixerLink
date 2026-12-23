@@ -1,0 +1,21 @@
+# Opens pull requests when a library or a CI action has a new version.
+# The waiting time gives the community a chance to notice a hijacked release.
+# Security fixes are not delayed by it.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

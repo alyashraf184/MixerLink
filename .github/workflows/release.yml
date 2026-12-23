@@ -1,0 +1,82 @@
+# Pushing a tag such as v0.1.0 builds MixerLink and prepares a DRAFT release.
+# Nothing is public until a person opens the draft on GitHub and presses "Publish".
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Compiling runs code from third-party libraries, so this job may only read.
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check that the tag matches the version in Cargo.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          . .\scripts\lib\common.ps1
+          if ($env:TAG -cne "v$(Get-ProjectVersion)") { throw "Tag $env:TAG does not match version $(Get-ProjectVersion)." }
+      # No build cache here: a release is always compiled from scratch.
+      - run: rustup toolchain install
+      - run: cargo install --locked cargo-deny@0.22.3 cargo-audit@0.23.0 cargo-cyclonedx@0.5.10
+      - run: .\scripts\run_checks.ps1
+      - run: .\scripts\build_release.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: |
+            dist/*.zip
+            dist/*.exe
+            dist/*.json
+            dist/*.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  # Only this small job may write. It compiles nothing and runs no project code.
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - name: Check the checksums
+        working-directory: dist
+        run: sha256sum --check --strict SHA256SUMS.txt
+      # A signed statement: "these files were built by this workflow from this commit".
+      # Anyone can check it with: gh attestation verify <file> --repo <owner>/<repo>
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS.txt
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --draft --verify-tag --generate-notes --title "MixerLink $TAG" dist/*

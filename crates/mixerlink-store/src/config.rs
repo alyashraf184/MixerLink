@@ -236,7 +236,7 @@ impl Config {
         )?;
         need(
             self.sample_rate
-                .is_none_or(|r| (8_000..=768_000).contains(&r)),
+                .is_none_or(|r| (8_000..=384_000).contains(&r)),
             "sample_rate",
             "must be between 8000 and 768000",
         )?;
