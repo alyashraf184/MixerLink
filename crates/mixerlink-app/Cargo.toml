@@ -28,7 +28,7 @@ serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
 directories.workspace = true
-winreg.workspace = true
+wmi.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
