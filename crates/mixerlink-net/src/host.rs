@@ -107,7 +107,7 @@ struct State {
     approved: HashMap<DeviceId, (PeerId, Role)>,
     trusted: HashMap<DeviceId, Role>,
     banned: HashSet<DeviceId>,
-    /// Kicked devices need a new click even when they are trusted.
+    /// Kicked and forgotten devices need a new click even when they were let in before.
     kicked: HashSet<DeviceId>,
     closed: bool,
     next_ticket: u64,
@@ -404,6 +404,15 @@ impl HostShared {
 
     pub fn set_trusted(&self, trusted: HashMap<DeviceId, Role>) {
         lock(&self.state).trusted = trusted;
+    }
+
+    /// The device keeps its place if it is here, but has to ask when it comes back.
+    pub fn forget_device(&self, device: DeviceId) {
+        let mut state = lock(&self.state);
+        state.trusted.remove(&device);
+        if state.approved.contains_key(&device) {
+            state.kicked.insert(device);
+        }
     }
 
     /// Replaces the ban list. Banned devices in the room or at the door are sent away.

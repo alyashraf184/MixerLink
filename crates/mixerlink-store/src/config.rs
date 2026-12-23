@@ -238,7 +238,7 @@ impl Config {
             self.sample_rate
                 .is_none_or(|r| (8_000..=384_000).contains(&r)),
             "sample_rate",
-            "must be between 8000 and 768000",
+            "must be between 8000 and 384000",
         )?;
         need(
             self.buffer_size.is_none_or(|b| (1..=65_536).contains(&b)),

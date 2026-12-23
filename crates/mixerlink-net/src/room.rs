@@ -212,6 +212,13 @@ impl Room {
         Ok(())
     }
 
+    /// Takes back every earlier approval of this device: it must ask next time. It is not
+    /// removed if it is in the room.
+    pub fn forget_device(&self, device: DeviceId) -> Result<(), NetError> {
+        self.as_host()?.forget_device(device);
+        Ok(())
+    }
+
     /// Replaces the ban list and removes banned devices that are in the room.
     pub fn set_banned(&self, banned: HashSet<DeviceId>) -> Result<(), NetError> {
         self.as_host()?.set_banned(banned);

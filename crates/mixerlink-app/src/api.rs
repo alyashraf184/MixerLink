@@ -51,6 +51,7 @@ pub struct AppSnapshot {
     pub backups: Vec<BackupView>,
     pub health: Vec<HealthCheck>,
     pub trusted: Vec<TrustedView>,
+    pub banned: Vec<BannedView>,
     pub config: Config,
     /// Messages for the user, newest last.
     pub notices: Vec<Notice>,
@@ -262,6 +263,14 @@ pub struct TrustedView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BannedView {
+    pub device: DeviceId,
+    pub name: String,
+    /// 0 if unknown.
+    pub banned_unix_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     pub id: u64,
     pub severity: Severity,
@@ -362,6 +371,8 @@ pub enum AppCommand {
     // Settings
     SaveConfig(Box<Config>),
     ForgetDevice(DeviceId),
+    /// The device may ask to join again.
+    Unban(DeviceId),
     DismissNotice(u64),
     Shutdown,
 }

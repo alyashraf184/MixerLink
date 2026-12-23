@@ -1,6 +1,6 @@
 //! Starting and stopping.
 
-use crate::api::{AppCommand, AppSnapshot, Backend};
+use crate::api::{AppCommand, AppSnapshot, Backend, BannedView};
 use crate::coordinator::{Coordinator, Parts};
 use crate::disk::{Disk, Shelf};
 use crate::env::EnvSettings;
@@ -10,12 +10,14 @@ use mixerlink_crypto::DeviceIdentity;
 use mixerlink_fl_bridge::{
     BridgeError, FrameSink, MidiPorts, MidirPorts, OnFrame, PortList, TO_FL, Timing,
 };
+use mixerlink_proto::DeviceId;
 use mixerlink_proto::compat::Severity;
 use mixerlink_scanner::ScanRoots;
 use mixerlink_store::{
     AuditKind, BackupLimits, Backups, Config, DataDirs, IdentityFile, IdentityOutcome, LoadOutcome,
     OpenOutcome, Store,
 };
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -92,6 +94,15 @@ impl EngineOptions {
             ..Self::default()
         })
     }
+}
+
+fn unknown_ban(device: DeviceId) -> (DeviceId, BannedView) {
+    let view = BannedView {
+        device,
+        name: "Unknown".to_owned(),
+        banned_unix_ms: 0,
+    };
+    (device, view)
 }
 
 fn system_time_ms() -> u64 {
@@ -189,7 +200,15 @@ impl Engine {
         let identity = load_identity(&dirs, &mut greeting)?;
         let backups = Backups::open(&dirs.backups, BackupLimits::default())?;
         let trusted = store.trusted_devices()?;
-        let banned = store.banned_ids()?;
+        // The bare ids decide who is banned, so a ban counts even if its details are damaged.
+        let mut banned: BTreeMap<DeviceId, BannedView> =
+            store.banned_ids()?.into_iter().map(unknown_ban).collect();
+        for row in store.banned_devices()? {
+            if let Some(view) = banned.get_mut(&row.device) {
+                view.name = row.name.to_string();
+                view.banned_unix_ms = row.banned_unix_ms;
+            }
+        }
         let aliases = store.aliases()?;
 
         let runtime = tokio::runtime::Builder::new_multi_thread()

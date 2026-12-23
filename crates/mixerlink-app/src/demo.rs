@@ -551,6 +551,11 @@ impl State {
         }
         if banned {
             self.view.trusted.retain(|t| t.device != gone.device);
+            self.view.banned.push(BannedView {
+                device: gone.device,
+                name: gone.name.to_string(),
+                banned_unix_ms: self.unix(),
+            });
         }
         let what = if banned { "banned" } else { "removed" };
         self.info(format!("{} was {what} by the host.", gone.name));
@@ -1042,6 +1047,7 @@ impl State {
                     p.trusted &= p.device != device;
                 }
             }
+            AppCommand::Unban(device) => self.view.banned.retain(|b| b.device != device),
             AppCommand::DismissNotice(id) => self.view.notices.retain(|n| n.id != id),
             AppCommand::Shutdown => {
                 self.queue.clear();
@@ -1778,6 +1784,9 @@ mod tests {
         s.command(AppCommand::Ban(PeerId([4; 16])));
         s.command(AppCommand::Kick(ME));
         assert_eq!(s.view.peers.len(), 2);
+        let banned = s.view.banned[0].device;
+        s.command(AppCommand::Unban(banned));
+        assert!(s.view.banned.is_empty());
     }
 
     #[test]

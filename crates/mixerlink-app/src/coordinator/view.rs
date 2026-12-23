@@ -38,6 +38,7 @@ impl Coordinator {
             backups: self.setup.backups.clone(),
             health: self.health(),
             trusted: self.trusted_views(),
+            banned: self.banned.values().cloned().collect(),
             config: self.config.clone(),
             notices: self.feed.notices(),
         }

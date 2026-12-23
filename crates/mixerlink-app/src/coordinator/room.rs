@@ -3,7 +3,7 @@
 use super::files::Files;
 use super::live::Sync;
 use super::{Coordinator, Done, Limiter};
-use crate::api::{ActivityKind, DiscoveredRoom, PendingView, Phase, RoomView};
+use crate::api::{ActivityKind, BannedView, DiscoveredRoom, PendingView, Phase, RoomView};
 use crate::disk::log_failure;
 use crate::wording;
 use mixerlink_crypto::random;
@@ -72,9 +72,6 @@ pub(super) struct Live {
     pub roster: Vec<PeerInfo>,
     pub colors: HashMap<PeerId, u8>,
     pub pending: Vec<PendingView>,
-    /// Forgotten devices that are not here: they must ask again although this session
-    /// already knows them.
-    must_ask: HashSet<DeviceId>,
     wrong_codes: Limiter,
     sent_status: Option<PeerStatus>,
     pub sync: Sync,
@@ -265,7 +262,7 @@ impl Coordinator {
                 identity: self.identity.clone(),
                 display_name: self.config.display_name.clone(),
                 trusted: self.trusted_roles(),
-                banned: self.banned.clone(),
+                banned: self.banned_ids(),
                 advertise: self.config.mdns_enabled && self.options.mdns,
                 limits: NetLimits::default(),
             },
@@ -479,7 +476,6 @@ impl Coordinator {
             roster: Vec::new(),
             colors: HashMap::new(),
             pending: Vec::new(),
-            must_ask: HashSet::new(),
             wrong_codes: Limiter::new(1, Duration::from_secs(10)),
             sent_status: None,
             sync: self.new_sync(me, me == host),
@@ -785,12 +781,6 @@ impl Coordinator {
 
     async fn peer_joined(&mut self, info: PeerInfo) {
         let Some(live) = self.live_mut() else { return };
-        let Some(net) = live.net.clone() else { return };
-        if live.must_ask.remove(&info.device) {
-            // `Kicked` means that this device needs a click of the host next time.
-            let _ = net.remove(info.id, GoodbyeReason::Kicked).await;
-            return;
-        }
         live.pending.retain(|p| p.device != info.device);
         live.sync.peer_arrived(info.id);
         self.roster_changed().await;
@@ -838,7 +828,6 @@ impl Coordinator {
             Ok(_) => {
                 if let Some(live) = self.live_mut() {
                     live.pending.retain(|p| p.device != device);
-                    live.must_ask.remove(&device);
                 }
                 self.audit(AuditKind::JoinApproved, Some(device), role.label());
                 if remember {
@@ -902,7 +891,14 @@ impl Coordinator {
             // Stored first, so the ban counts even if the program ends right now.
             let (device, name) = (info.device, info.name.clone());
             let now = self.now_ms();
-            self.banned.insert(device);
+            self.banned.insert(
+                device,
+                BannedView {
+                    device,
+                    name: name.to_string(),
+                    banned_unix_ms: now,
+                },
+            );
             self.trusted.remove(&device);
             self.disk.run(move |shelf| {
                 let failed = shelf.store.ban_device(device, &name, now).err()?;
@@ -972,20 +968,44 @@ impl Coordinator {
             ))
         });
         self.audit(AuditKind::DeviceForgotten, Some(device), "");
-        if let Some(live) = self.live_mut()
-            && !live.roster.iter().any(|p| p.device == device)
-        {
-            live.must_ask.insert(device);
+        if let Some(net) = self.hosted() {
+            let _ = net.forget_device(device);
         }
         self.trust_changed();
     }
 
+    pub(super) fn unban_device(&mut self, device: DeviceId) {
+        let Some(gone) = self.banned.remove(&device) else {
+            return;
+        };
+        self.disk.run(move |shelf| {
+            let failed = shelf.store.unban_device(device).err()?;
+            Some(Done::Say(
+                Severity::Problem,
+                format!("The ban could not be removed for good: {failed}."),
+            ))
+        });
+        self.audit(AuditKind::Unbanned, Some(device), "");
+        if let Some(net) = self.hosted() {
+            let _ = net.set_banned(self.banned_ids());
+        }
+        self.info(format!("{} may ask to join again.", gone.name));
+        self.changed_now();
+    }
+
+    fn banned_ids(&self) -> HashSet<DeviceId> {
+        self.banned.keys().copied().collect()
+    }
+
+    /// The connection of the room we host, if any.
+    fn hosted(&self) -> Option<&Room> {
+        let live = self.live().filter(|live| live.is_host())?;
+        live.net.as_ref()
+    }
+
     fn trust_changed(&mut self) {
         let roles = self.trusted_roles();
-        if let Some(live) = self.live()
-            && live.is_host()
-            && let Some(net) = &live.net
-        {
+        if let Some(net) = self.hosted() {
             let _ = net.set_trusted(roles);
         }
         self.changed_now();

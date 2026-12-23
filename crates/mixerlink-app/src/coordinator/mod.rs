@@ -16,7 +16,7 @@ mod room;
 mod setup;
 mod view;
 
-use crate::api::{ActivityKind, AppCommand, DiscoveredRoom};
+use crate::api::{ActivityKind, AppCommand, BannedView, DiscoveredRoom};
 use crate::disk::Disk;
 use crate::engine::{EngineOptions, Greeting};
 use crate::feed::Feed;
@@ -32,7 +32,7 @@ use mixerlink_proto::daw::LockTarget;
 use mixerlink_proto::manifest::SetupManifest;
 use mixerlink_proto::{DeviceId, PeerId};
 use mixerlink_store::{AuditKind, BackupInfo, Backups, Config, TrustedDevice};
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -61,7 +61,7 @@ pub(crate) struct Parts {
     pub identity: Arc<DeviceIdentity>,
     pub config: Config,
     pub trusted: Vec<TrustedDevice>,
-    pub banned: HashSet<DeviceId>,
+    pub banned: BTreeMap<DeviceId, BannedView>,
     pub aliases: Vec<AliasRule>,
     pub backups: Backups,
     pub logs: PathBuf,
@@ -156,7 +156,7 @@ pub(crate) struct Coordinator {
 
     config: Config,
     trusted: BTreeMap<DeviceId, TrustedDevice>,
-    banned: HashSet<DeviceId>,
+    banned: BTreeMap<DeviceId, BannedView>,
     aliases: Vec<AliasRule>,
     feed: Feed,
     fl: live::FlStudio,
@@ -323,6 +323,7 @@ impl Coordinator {
             C::Kick(peer) => self.remove_peer(peer, false).await,
             C::Ban(peer) => self.remove_peer(peer, true).await,
             C::ForgetDevice(device) => self.forget_device(device),
+            C::Unban(device) => self.unban_device(device),
             C::SetPaused(on) => self.set_paused(on).await,
             C::SetDryRun(on) => self.set_dry_run(on).await,
             C::SetLock { target, locked } => self.set_lock(target, locked),

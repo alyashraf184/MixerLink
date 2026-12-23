@@ -125,11 +125,31 @@ fn remembered_devices_enter_until_they_are_forgotten() {
     host.send(AppCommand::ForgetDevice(device));
     host.wait("forgotten", |s| s.trusted.is_empty());
     guest.knock(&host);
-    guest.wait_notice("removed you");
-    guest.wait_phase(Phase::Idle);
-    guest.knock(&host);
     host.wait("a request", |s| s.pending.len() == 1);
     guest.wait_phase(Phase::WaitingForApproval);
+}
+
+#[test]
+fn a_ban_can_be_taken_back() {
+    let (mut host, guest) = (Pc::new("Hana"), Pc::new("Gus"));
+    host.open_room();
+    guest.join(&host, Role::CoOp);
+    host.send(AppCommand::Ban(guest.id()));
+    guest.wait_notice("banned this PC");
+    guest.wait_phase(Phase::Idle);
+    let s = host.wait("the ban", |s| s.banned.len() == 1);
+    assert_eq!(s.banned[0].name, "Gus");
+    let device = s.banned[0].device;
+
+    // In the running room, and still after a restart. They have to ask like anybody else.
+    host.send(AppCommand::Unban(device));
+    host.wait("no ban", |s| s.banned.is_empty());
+    guest.knock(&host);
+    host.wait("a request", |s| s.pending.len() == 1);
+    host.quit();
+    host.start();
+    host.wait("a started engine", |s| s.scan.finished_unix_ms.is_some());
+    assert!(host.now().banned.is_empty());
 }
 
 #[test]

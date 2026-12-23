@@ -179,6 +179,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
             });
             shared_data(ui, cx, state);
             devices(ui, cx);
+            banned(ui, cx);
         });
     });
 }
@@ -510,7 +511,7 @@ fn devices(ui: &mut Ui, cx: &mut Cx<'_>) {
         widgets::card_heading(
             ui,
             "Remembered devices",
-            "They are marked as known when they ask to join. You still approve each time.",
+            "They get in without asking you, but they still need the room code.",
         );
         if cx.snap.trusted.is_empty() {
             widgets::empty(
@@ -543,9 +544,53 @@ fn devices(ui: &mut Ui, cx: &mut Cx<'_>) {
                         if ui.add(Btn::new("Forget")).clicked() {
                             *cx.confirm = Some(Confirm {
                                 title: format!("Forget {name}?"),
-                                body: "Next time this device shows up as new.".into(),
+                                body: "It has to ask you the next time it wants to join.".into(),
                                 action: "Forget",
                                 command: AppCommand::ForgetDevice(device.device),
+                            });
+                        }
+                    },
+                );
+            });
+        }
+    });
+    ui.add_space(S4);
+}
+
+fn banned(ui: &mut Ui, cx: &mut Cx<'_>) {
+    if cx.snap.banned.is_empty() {
+        return;
+    }
+    let p = Palette::of(ui);
+    widgets::card(ui, |ui| {
+        widgets::card_heading(
+            ui,
+            "Banned devices",
+            "They are turned away even with the right room code.",
+        );
+        for (index, device) in cx.snap.banned.iter().enumerate() {
+            if index > 0 {
+                ui.separator();
+            }
+            ui.push_id(("banned", device.device), |ui| {
+                let name = safe(&device.name);
+                widgets::sides(
+                    ui,
+                    |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            widgets::cut(ui, theme::bold(name.as_str()));
+                            let line = format!("Device {}", device.device.short());
+                            widgets::cut(ui, theme::small(line).color(p.muted));
+                        });
+                    },
+                    |ui| {
+                        if ui.add(Btn::new("Unban")).clicked() {
+                            *cx.confirm = Some(Confirm {
+                                title: format!("Unban {name}?"),
+                                body: "This device may ask to join your rooms again. You still have to approve it.".into(),
+                                action: "Unban",
+                                command: AppCommand::Unban(device.device),
                             });
                         }
                     },

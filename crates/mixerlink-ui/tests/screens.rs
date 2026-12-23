@@ -12,7 +12,7 @@ use mixerlink_proto::control::{DisplayName, Note, Role, RoomName};
 use mixerlink_proto::daw::ParamGroup;
 use mixerlink_proto::manifest::{PluginFormat, PluginKind};
 use mixerlink_proto::path_rules::SafeRelPath;
-use mixerlink_proto::{PeerId, Text};
+use mixerlink_proto::{DeviceId, PeerId, Text};
 use mixerlink_ui::app::{App, Screen};
 use mixerlink_ui::theme;
 use std::sync::{Arc, Mutex};
@@ -255,6 +255,13 @@ fn poisoned(which: usize) -> AppSnapshot {
     for device in &mut s.trusted {
         device.name = text.clone();
     }
+    s.banned = (0..3)
+        .map(|n| BannedView {
+            device: DeviceId([n; 32]),
+            name: text.clone(),
+            banned_unix_ms: 0,
+        })
+        .collect();
     s.notices = (0..12)
         .map(|id| Notice {
             id,

@@ -563,8 +563,9 @@ fn approval(
     widgets::field(ui, "Role", role_meaning(*role), None, |ui| {
         role_picker(ui, "role", role, 150.0)
     });
-    widgets::switch(ui, remember, "Remember this device")
-        .on_hover_text("Next time this device is marked as known. You still approve it yourself.");
+    widgets::switch(ui, remember, "Remember this device").on_hover_text(
+        "Next time this device gets in without asking you. It still needs the room code.",
+    );
     ui.add_space(S1);
     widgets::row(ui, |ui| {
         if ui
