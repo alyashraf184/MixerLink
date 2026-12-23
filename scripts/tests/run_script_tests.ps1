@@ -143,9 +143,8 @@ Test-Case 'install and uninstall refuse a linked folder' {
     $outside = Join-Path $work 'outside'
     [void][IO.Directory]::CreateDirectory($outside)
     Copy-Item -LiteralPath (Join-Path $fake.Source 'ml_codec.py') -Destination $outside
-    # New-Item reads brackets in -Path as a pattern, so the link is made from inside.
-    Push-Location -LiteralPath (Split-Path -Parent $fake.Target)
-    try { [void](New-Item -ItemType Junction -Name 'MixerLink' -Value ([Management.Automation.WildcardPattern]::Escape($outside))) } finally { Pop-Location }
+    # Not New-Item: PowerShell 5.1 and 7 disagree about brackets in the target.
+    [void](& cmd.exe /d /c mklink /J $fake.Target $outside)
     Assert-True (Test-ReparsePoint $fake.Target) 'the test link was not made'
     Assert-Equal (Invoke-Script 'install_fl_script.ps1' $fake.Install) 2 'install exit code'
     Assert-Equal (Invoke-Script 'uninstall_fl_script.ps1' $fake.Uninstall) 2 'uninstall exit code'
