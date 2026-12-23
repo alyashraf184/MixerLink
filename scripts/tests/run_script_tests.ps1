@@ -234,6 +234,8 @@ function New-FakeData {
     $data = Join-Path $work 'MixerLink'
     [void][IO.Directory]::CreateDirectory((Join-Path $data 'logs'))
     Write-Utf8File (Join-Path $data 'config.toml') 'version = 1'
+    Write-Utf8File (Join-Path $data 'config.broken-20260101-101112.toml') 'version = 1'
+    Write-Utf8File (Join-Path $data 'mixerlink.broken-20260101-101112.redb') 'x'
     return $data
 }
 

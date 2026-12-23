@@ -41,7 +41,7 @@ try {
             Stop-WithCode $ExitRefused 'The data folder contains links to other places, which MixerLink never creates. Delete it by hand after checking them.'
         }
         # Only a folder that holds nothing but MixerLink's own items may be deleted.
-        $own = '^(config\.toml.*|mixerlink\.redb.*|device\.key|backups|logs|\.mixerlink-.*\.tmp)$'
+        $own = '^(config\.toml|config\.broken-[^\\/]+\.toml|mixerlink\.redb|mixerlink\.broken-[^\\/]+\.redb|device\.key|backups|logs|\.mixerlink-.*\.tmp)$'
         $foreign = @(Get-ChildItem -LiteralPath $folder.FullName -Force | Where-Object { $_.Name -notmatch $own })
         if ($foreign.Count -gt 0) {
             Stop-WithCode $ExitRefused "The data folder holds something that is not from MixerLink ('$($foreign[0].Name)'). Move it away first."
