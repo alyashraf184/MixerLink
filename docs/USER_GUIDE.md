@@ -71,7 +71,7 @@ When two people move the same fader, the last move wins, for everybody.
 
 Most keyboards can serve only one program at a time. If MixerLink says that another program uses it, open Options > MIDI
 settings in FL Studio, click your keyboard under *Input* and switch *Enable* off. MixerLink then plays your notes in FL Studio
-itself. Pitch bend is not sent. Expect a small delay for the others: it is good for sketching ideas, not for a tight duet.
+itself. If you hear every note twice, both programs got it: switch off *Also play it in my FL Studio*. Pitch bend is not sent. Expect a small delay for the others: it is good for sketching ideas, not for a tight duet.
 
 **Let others start recording** is off at first. While it is off, nobody else can switch on Record or arm a track in your
 FL Studio. That matters if a microphone is set up there.

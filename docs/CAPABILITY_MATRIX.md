@@ -78,7 +78,7 @@ Things to know:
 | Plugin knobs in a mixer slot | same, with a slot number | any | read, write | Live-Verified with Fruity Limiter, also knobs with fixed steps |
 | Check that the same plugin is there | `plugins.isValid`, `getPluginName`, `channels.getChannelType` | any | read | Live-Verified for reading the names. Refusing a wrong plugin was only seen in the simulation |
 | Live notes | `channels.midiNoteOn` | any | write | Live-Verified with FLEX: the level meter moved. Every note ends by itself after 30 seconds |
-| Send live notes from a MIDI keyboard | None. MixerLink opens the keyboard itself | - | read | Verified-Against-Docs-Stub: tested with a pretend keyboard |
+| Send live notes from a MIDI keyboard | None. MixerLink opens the keyboard itself | - | read | Live-Verified with Windows MIDI over a virtual cable. No real keyboard was tried |
 | Live MIDI controllers | `plugins.setParamValue`, numbers 4096 and up | any | write | Requires-Live-FL-Test: VSTs only |
 | Selected pattern | `patterns.patternNumber`, `jumpToPattern` | any | read, write | Live-Verified |
 | Selected channel | `channels.selectedChannel`, `selectOneChannel` | any; 33 for hidden groups | read, write | Live-Verified |
