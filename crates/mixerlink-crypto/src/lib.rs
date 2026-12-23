@@ -44,6 +44,6 @@ mod tests {
     /// `RUSTFLAGS` would silently replace the settings of that file.
     #[test]
     fn the_plain_curve_code_is_selected() {
-        assert!(cfg!(curve25519_dalek_backend = "serial"));
+        const { assert!(cfg!(curve25519_dalek_backend = "serial")) };
     }
 }

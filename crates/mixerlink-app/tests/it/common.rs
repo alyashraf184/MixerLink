@@ -220,6 +220,8 @@ impl Pc {
     pub fn join(&self, host: &Self, role: Role) {
         let before = host.now().peers.len();
         self.knock(host);
+        // If this fails, the message shows what the guest saw.
+        self.wait_phase(Phase::WaitingForApproval);
         host.approve_next(role, false);
         self.wait_phase(Phase::Joined);
         host.wait("the new guest", |s| s.peers.len() > before);

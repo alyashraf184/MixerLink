@@ -107,6 +107,7 @@ fn remembered_devices_enter_until_they_are_forgotten() {
     let (mut host, guest) = (Pc::new("Hana"), Pc::new("Gus"));
     host.open_room();
     guest.knock(&host);
+    guest.wait_phase(Phase::WaitingForApproval); // says why if the guest got stuck
     host.approve_next(Role::Follow, true);
     guest.wait_phase(Phase::Joined);
     let trusted = host.wait("the memory", |s| s.trusted.len() == 1);
