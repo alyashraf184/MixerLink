@@ -32,6 +32,10 @@ fn benches(c: &mut Criterion) {
             value: ParamValue::Float((i / 100) as f32 / 100.0),
         })
         .collect();
+    // Refused work would look wonderfully fast, so make sure that the work is really done.
+    let mut e = engine();
+    e.local_changes(sweep.clone(), T);
+    assert!(!e.poll(T).is_empty(), "nothing was sent");
     g.bench_function("coalesce_10k_local_changes", |b| {
         b.iter_batched(
             || (engine(), sweep.clone()),
@@ -59,9 +63,11 @@ fn benches(c: &mut Criterion) {
                 step: (i % 500) as u16,
             },
             value: ParamValue::Bool(true),
-            guard: 0,
+            guard: 1,
         })
         .collect();
+    let accepted = engine().remote_ops(ops.clone(), T).len();
+    assert_eq!(accepted, ops.len(), "the engine refused edits");
     g.bench_function("apply_10k_remote_ops", |b| {
         b.iter_batched(
             || (engine(), ops.clone()),

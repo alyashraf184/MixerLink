@@ -1,6 +1,6 @@
 # Security audit
 
-**Date:** 2026-12-23. **Code checked:** commit `f6a4d36`. **Status of all findings:** Open.
+**Date:** 2026-12-23. **Code checked:** commit `f6a4d36`. **Status:** all 19 findings are fixed or explained; see "Second check".
 
 **The auditor is an AI agent.** It did not write this code, and it tried to break it. It can miss things and it can be
 wrong. This report does not replace a review by a human security professional (see the last section).
@@ -10,32 +10,71 @@ wrong. This report does not replace a review by a human security professional (s
 The foundations are good: encryption, the room-code proof, file handling and the readers for untrusted data held up.
 The problems are mostly in what happens *around* them: reconnecting, limits, and saving decisions.
 
-Fix SA-01 first. A guest can make a ban disappear without any message.
+The worst one was SA-01: a guest could make a ban disappear without any message. The descriptions below show the code as it was *before* the fixes.
 
 | ID | Severity | Title | Status |
 |---|---|---|---|
-| SA-01 | High | A ban can be lost silently while a guest floods the disk queue | Open |
-| SA-02 | Medium | After a lost connection, a guest accepts a different host without noticing | Open |
-| SA-03 | Medium | A reconnect with a new id leaves the guest in a dead room and switches Pause off | Open |
-| SA-04 | Medium | One Co-op guest can fill the room's table of controls for everybody | Open |
-| SA-05 | Medium | Leaving and coming back resets a guest's speed limits | Open |
-| SA-06 | Medium | A stranger without the code can keep the door blocked | Open |
-| SA-07 | Low | A hostile host can skip the "take over the room's values?" question | Open |
-| SA-08 | Low | Somebody with the code can block the waiting list and ask again after Deny | Open |
-| SA-09 | Low | A hostile host can send a guest unlimited file offers | Open |
-| SA-10 | Low | Fingerprint 0 switches off the "right plugin?" check | Open |
-| SA-11 | Low | A live note keeps sounding after a role change | Open |
-| SA-12 | Low | The device number people compare is too short | Open |
-| SA-13 | Low | The Approve button can move to another person under the mouse | Open |
-| SA-14 | Low | A guest can crowd entries out of the security log | Open |
-| SA-15 | Info | Others can start a recording on your PC | Open |
-| SA-16 | Info | ADR 0010 describes a second protection that is not there | Open |
-| SA-17 | Info | Scripts run as administrator live in a folder normal programs can change | Open |
-| SA-18 | Info | The setup guide does not mention the stronger download check | Open |
-| SA-19 | Info | Some texts promise more than the code does | Open |
+| SA-01 | High | A ban can be lost silently while a guest floods the disk queue | Fixed |
+| SA-02 | Medium | After a lost connection, a guest accepts a different host without noticing | Fixed |
+| SA-03 | Medium | A reconnect with a new id leaves the guest in a dead room and switches Pause off | Fixed |
+| SA-04 | Medium | One Co-op guest can fill the room's table of controls for everybody | Fixed |
+| SA-05 | Medium | Leaving and coming back resets a guest's speed limits | Fixed |
+| SA-06 | Medium | A stranger without the code can keep the door blocked | Fixed |
+| SA-07 | Low | A hostile host can skip the "take over the room's values?" question | Explained in the documents |
+| SA-08 | Low | Somebody with the code can block the waiting list and ask again after Deny | Fixed |
+| SA-09 | Low | A hostile host can send a guest unlimited file offers | Fixed |
+| SA-10 | Low | Fingerprint 0 switches off the "right plugin?" check | Fixed |
+| SA-11 | Low | A live note keeps sounding after a role change | Fixed |
+| SA-12 | Low | The device number people compare is too short | Fixed |
+| SA-13 | Low | The Approve button can move to another person under the mouse | Fixed |
+| SA-14 | Low | A guest can crowd entries out of the security log | Fixed |
+| SA-15 | Info | Others can start a recording on your PC | Fixed |
+| SA-16 | Info | ADR 0010 describes a second protection that is not there | Fixed |
+| SA-17 | Info | Scripts run as administrator live in a folder normal programs can change | Explained in the documents |
+| SA-18 | Info | The setup guide does not mention the stronger download check | Explained in the documents |
+| SA-19 | Info | Some texts promise more than the code does | Fixed |
 
 **Severity words.** *High*: breaks an important protection. *Medium*: real harm, but needs a certain position or only
 disturbs the room. *Low*: small harm or hard to use. *Info*: no direct attack, worth knowing.
+
+## Second check (after the fixes)
+
+**Date:** 2026-12-23. **Code checked:** commit `989e868`. **New findings:** none.
+
+**This check was not independent.** The first audit was done by an AI agent that had not written the code. This second
+check was done by the AI that led the project and wrote part of the fixes. Whoever fixes something easily misses the same
+thing twice, so the review by a human expert (last section) is still needed.
+
+What was done:
+
+1. **All fixes were read again**, looking for ways around them.
+2. **The attack programs of the first audit were run again** against the fixed code. They were changed only where needed:
+   one new field, shorter waiting times, and a valid fingerprint in the attack on the table.
+3. **The new regression tests ran.** Nearly all were also checked the other way round: with the fix switched off,
+   the test must fail. For SA-08 the test fails only when both layers of protection are off. Two small extra guards have no such proof.
+
+| Attack | Before | Now |
+|---|---|---|
+| Ban during a flood (SA-01) | lost in 4 of 5 runs | kept after a restart, device refused (1 run) |
+| Impostor host after a lost connection (SA-02) | accepted | not accepted, with and without Pause |
+| Edits passed in 10 s by coming back (SA-05) | 120,000 | 18,750, the same as with one connection |
+| Return after being removed for flooding (SA-05) | after 17 ms | refused at first |
+| One guest fills the table (SA-04) | 200,000 places | stops at 25,000, an honest edit still works |
+| Four fake people fill the waiting list (SA-08) | worked | stopped, each address gets a limited share |
+| 5,000 offers of invented people (SA-09) | all listed | none listed |
+| Fingerprint 0 moves a knob (SA-10) | yes | no |
+| Note after a role change (SA-11) | kept sounding | stopped |
+| Downloads by one guest (SA-14) | 5,400 in half a second | 100 in 25 s, 2 lines in the log |
+| Record from outside (SA-15) | switched on | stays off |
+
+**Limits of this check.** The attack on the door (SA-06) used one address for attacker and friend, so the friend stayed locked out there. That is
+the known gap "people behind one address". The case that was fixed, a friend at *another* address, is covered by the test
+`silent_connections_do_not_keep_others_out`. A caller must prove its address first, so it cannot
+lock out a friend by faking their address (read, not tried).
+
+**New since the first audit:** `mixerlink-sim hostile` attacks a real room in 24 checks, and `mixerlink-sim fuzz` feeds random
+data to 24 readers for untrusted data. Six fuzz runs of 60 seconds found no crash. The programs in `fuzz/` (for the tool
+`cargo-fuzz`) have never been compiled, because they need an experimental Rust version.
 
 ## Scope and method
 
