@@ -63,6 +63,27 @@ fn a_late_guest_decides_about_the_differences() {
 }
 
 #[test]
+fn undoing_a_takeover_stays_here_and_can_be_taken_back() {
+    let (host, guest) = (Pc::new("Hana"), Pc::new("Gus"));
+    host.open_room();
+    host.fl.user_edit(VOLUME, float(0.5));
+    host.wait("the edit", |s| s.sync.ops_out == 1);
+    guest.join(&host, Role::CoOp);
+    guest.wait("the question", |s| s.sync.pending_snapshot == Some(1));
+    guest.send(AppCommand::ResolveSnapshot { apply: true });
+    guest.wait_value(VOLUME, &float(0.5));
+
+    guest.send(AppCommand::UndoLastRemoteBatch);
+    guest.wait_value(VOLUME, &float(0.8));
+    guest.wait("the question again", |s| s.sync.pending_snapshot == Some(1));
+    host.stays(VOLUME, &float(0.5));
+    assert_eq!(guest.now().sync.ops_out, 0);
+
+    guest.send(AppCommand::ResolveSnapshot { apply: true });
+    guest.wait_value(VOLUME, &float(0.5));
+}
+
+#[test]
 fn opening_another_project_pauses_and_is_not_sent() {
     let (host, guest) = (Pc::new("Hana"), Pc::new("Gus"));
     host.open_room();

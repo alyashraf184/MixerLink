@@ -117,7 +117,7 @@ Samples are not packed into the `.flp`. Offer them too, or use FL Studio's own e
 | **Pause** | Stops live sync on your PC at once. Files and the room stay. |
 | **Dry run** | Shows what others change, but writes nothing to your FL Studio. |
 | **Locks** | Protects a group, a mixer track or a channel from others. Works on your PC only. |
-| **Undo last remote change** | Puts back what the last batch from others changed. |
+| **Undo last remote change** | Puts back what the last batch from others changed, for everybody. If that was "Use the room's values", only your project goes back, and MixerLink asks you again. |
 | **Activity** | Shows who changed what, with old and new value. |
 | **Backups** | Copies of project files that MixerLink made. Restore them under a new name. |
 

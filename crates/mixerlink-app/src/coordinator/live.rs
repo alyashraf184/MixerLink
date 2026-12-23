@@ -524,13 +524,21 @@ impl Coordinator {
         self.changed_now();
     }
 
-    pub(super) fn undo(&mut self) {
+    pub(super) async fn undo(&mut self) {
         let now = self.now_ms();
+        let before = self.live().map_or(0, |live| live.sync.engine.diverged());
         let undone = self
             .live_mut()
             .is_some_and(|live| live.sync.engine.undo_last_remote_batch(now));
         if undone {
             self.info("The last edits of the others were undone.");
+            self.run_engine().await;
+            // Undoing "take over the room's values" is not shared with the others, so this
+            // project now differs from theirs. Offer the way back.
+            let after = self.live().map_or(0, |live| live.sync.engine.diverged());
+            if after > before {
+                self.ask_about(after);
+            }
         } else {
             self.notice(Severity::Info, "There was nothing to undo.");
         }

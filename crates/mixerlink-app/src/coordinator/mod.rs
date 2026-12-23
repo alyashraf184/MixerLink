@@ -335,7 +335,7 @@ impl Coordinator {
             C::SetDryRun(on) => self.set_dry_run(on).await,
             C::SetLock { target, locked } => self.set_lock(target, locked),
             C::ResolveSnapshot { apply } => self.resolve_snapshot(apply),
-            C::UndoLastRemoteBatch => self.undo(),
+            C::UndoLastRemoteBatch => self.undo().await,
             C::SendNote(text) => self.send_note(text).await,
             C::Rescan => self.start_scan(),
             C::SetAliases(rules) => self.set_aliases(rules),
