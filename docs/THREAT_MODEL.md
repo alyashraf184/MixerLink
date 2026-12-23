@@ -92,3 +92,10 @@ rights than allowed).
 * **A penetration test** (hired testers try to break in) of a real room with hostile peers and a hostile host.
 * **Code signing:** a certificate from a trusted company, and a safe place to keep its key.
 * **Licences:** a check that all licence texts are included and that loopMIDI's terms fit how people will use MixerLink.
+
+## Recorded today, decrypted later
+
+TLS here uses X25519 keys, which a large quantum computer could break one day. Somebody who
+records the network traffic now could then read it. We accept this for a live music session:
+the alternative needs a second crypto library with a C and assembly toolchain. Room codes and
+device keys are not reusable secrets, so nothing recorded lets anybody join a later room.

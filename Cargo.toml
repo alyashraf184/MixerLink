@@ -54,7 +54,6 @@ ring = "0.17.14"
 spake2 = "0.4"
 blake3 = "1.8"
 zeroize = { version = "1.9", features = ["derive"] }
-subtle = "2.6"
 
 # --- data ---
 serde = { version = "1", features = ["derive"] }
