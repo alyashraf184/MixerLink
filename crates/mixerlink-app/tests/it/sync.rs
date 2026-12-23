@@ -194,7 +194,7 @@ fn live_notes_are_played_passed_on_and_ended() {
     guest.join(&host, Role::CoOp);
     quiet.join(&host, Role::CoOp);
 
-    // The engine cannot send notes, so a bare network guest does.
+    // A bare network guest, so that the notes are exactly these.
     let config = JoinConfig {
         addrs: vec![host.addr()],
         code: RoomCode::parse(&host.code()).unwrap(),
@@ -208,6 +208,11 @@ fn live_notes_are_played_passed_on_and_ended() {
     host.approve_next(Role::CoOp, false);
     runtime.block_on(async {
         while !matches!(events.recv().await.unwrap(), NetEvent::Joined { .. }) {}
+    });
+    for pc in [&host, &guest] {
+        pc.wait_people(4);
+    }
+    runtime.block_on(async {
         let event = JamEvent::NoteOn {
             note: 60,
             velocity: 100,

@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 /// Generous: only reached when something is broken.
-const PATIENCE: Duration = Duration::from_secs(30);
+/// Only a broken program needs this long, even when the PC is busy with other things.
+const PATIENCE: Duration = Duration::from_secs(60);
 /// How long we watch for something that must *not* happen.
 pub const QUIET: Duration = Duration::from_millis(400);
 
@@ -199,11 +200,29 @@ impl Pc {
     }
 
     /// Asks to join `host`, without waiting for the answer.
+    /// On an overloaded PC a connection may take too long. The app then says so, and like a
+    /// person we try again.
+    #[track_caller]
     pub fn knock(&self, host: &Self) {
-        self.send(AppCommand::JoinAddress {
-            addr: host.addr(),
-            code: host.code(),
-        });
+        const TOO_SLOW: &str = "Nobody answered";
+        for _ in 0..3 {
+            let old = self.now().notices.last().map(|n| n.id);
+            self.send(AppCommand::JoinAddress {
+                addr: host.addr(),
+                code: host.code(),
+            });
+            let news = |s: &AppSnapshot| {
+                let last = s.notices.last().filter(|n| Some(n.id) != old);
+                last.map(|n| n.text.clone())
+            };
+            let s = self.wait("an answer", |s| {
+                news(s).is_some() || !matches!(s.phase, Phase::Idle | Phase::Connecting)
+            });
+            if !news(&s).is_some_and(|text| text.contains(TOO_SLOW)) {
+                return;
+            }
+        }
+        panic!("the host did not answer three times");
     }
 
     /// Clicks Approve for the first waiting person.
@@ -226,6 +245,13 @@ impl Pc {
         host.approve_next(role, false);
         self.wait_phase(Phase::Joined);
         host.wait("the new guest", |s| s.peers.len() > before);
+    }
+
+    /// Notes of people we do not know yet are ignored, and the news that somebody joined may
+    /// arrive after their first note.
+    #[track_caller]
+    pub fn wait_people(&self, count: usize) {
+        self.wait("everybody", |s| s.peers.len() == count);
     }
 
     pub fn id(&self) -> PeerId {

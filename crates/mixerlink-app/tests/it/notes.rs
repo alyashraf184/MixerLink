@@ -44,6 +44,9 @@ fn notes_travel_in_every_direction_and_end() {
     host.open_room();
     a.join(&host, Role::CoOp);
     b.join(&host, Role::CoOp);
+    for pc in [&host, &a, &b] {
+        pc.wait_people(3);
+    }
     for (from, note) in [(&host, 60), (&a, 62), (&b, 64)] {
         down(from, note);
         for pc in [&host, &a, &b] {
@@ -62,6 +65,9 @@ fn stopping_one_player_keeps_the_notes_of_the_others() {
     host.open_room();
     a.join(&host, Role::CoOp);
     b.join(&host, Role::CoOp);
+    for pc in [&host, &a, &b] {
+        pc.wait_people(3);
+    }
     down(&host, 60);
     down(&a, 60);
     down(&a, 62);

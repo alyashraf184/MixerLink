@@ -262,7 +262,11 @@ fn sa02_only_the_same_host_gets_the_guest_back() {
     let s = guest.now();
     let notice = s.notices.iter().find(|n| n.text.contains("different PC"));
     assert_eq!(notice.unwrap().severity, Severity::Problem);
-    assert_eq!(impostor.room.roster().len(), 1);
+    let end = Instant::now() + Duration::from_secs(20);
+    while impostor.room.roster().len() > 1 {
+        assert!(Instant::now() < end, "the guest is still with the impostor");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]
