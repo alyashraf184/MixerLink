@@ -21,7 +21,10 @@ qrcode.workspace = true
 image.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
-time.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-egui_kittest.workspace = true
+egui_kittest = { workspace = true, features = ["eframe"] }
+
+[build-dependencies]
+winresource.workspace = true

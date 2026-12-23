@@ -33,8 +33,8 @@ The people, plugins and files in these pictures are made up (demo mode).
 | | |
 |---|---|
 | ![Home page](docs/screenshots/home.png) | ![Setup match page](docs/screenshots/setup-match.png) |
-| ![Live session page](docs/screenshots/live-session.png) | ![Files page](docs/screenshots/files.png) |
-| ![FL Studio link page](docs/screenshots/fl-link.png) | ![Settings page](docs/screenshots/settings.png) |
+| ![Live session page](docs/screenshots/live.png) | ![Files page](docs/screenshots/files.png) |
+| ![FL Studio link page](docs/screenshots/fl-studio.png) | ![Settings page](docs/screenshots/settings.png) |
 
 ## How it works
 
