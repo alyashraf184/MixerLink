@@ -1,0 +1,7 @@
+# Control Flow Guard and a static C runtime: the .exe needs no extra runtime
+# DLLs next to it, so there is nothing for a DLL-planting attack to replace.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard=yes"]
+
+[net]
+git-fetch-with-cli = false

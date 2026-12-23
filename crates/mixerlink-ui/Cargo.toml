@@ -1,0 +1,27 @@
+[package]
+name = "mixerlink-ui"
+description = "MixerLink desktop window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mixerlink-proto.workspace = true
+mixerlink-app.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+rfd.workspace = true
+qrcode.workspace = true
+image.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true

@@ -1,0 +1,20 @@
+/target/
+/target-*/
+/dist/
+*.part
+__pycache__/
+*.pyc
+.idea/
+.vscode/
+*.pdb
+*.log
+# never commit secrets or certificates
+*.pfx
+*.p12
+*.pem
+*.key
+.env
+.env.*
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/

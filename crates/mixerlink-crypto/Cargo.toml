@@ -1,0 +1,26 @@
+[package]
+name = "mixerlink-crypto"
+description = "Device identity, TLS certificates and the room-code handshake"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mixerlink-proto.workspace = true
+ring.workspace = true
+spake2.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+zeroize.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+blake3.workspace = true
+data-encoding.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

@@ -1,0 +1,111 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+repository = "https://github.com/alyashraf184/MixerLink"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+await_holding_lock = "deny"
+print_stdout = "warn"
+print_stderr = "warn"
+
+[workspace.dependencies]
+# --- our own crates ---
+mixerlink-proto = { path = "crates/mixerlink-proto" }
+mixerlink-crypto = { path = "crates/mixerlink-crypto" }
+mixerlink-scanner = { path = "crates/mixerlink-scanner" }
+mixerlink-fl-bridge = { path = "crates/mixerlink-fl-bridge" }
+mixerlink-sync = { path = "crates/mixerlink-sync" }
+mixerlink-net = { path = "crates/mixerlink-net" }
+mixerlink-assets = { path = "crates/mixerlink-assets" }
+mixerlink-store = { path = "crates/mixerlink-store" }
+mixerlink-app = { path = "crates/mixerlink-app" }
+
+# --- runtime ---
+tokio = { version = "1.55", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+bytes = "1.12"
+
+# --- networking ---
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
+if-addrs = "0.16"
+
+# --- crypto ---
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+ring = "0.17.14"
+spake2 = "0.4"
+blake3 = "1.8"
+zeroize = { version = "1.9", features = ["derive"] }
+subtle = "2.6"
+
+# --- data ---
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde_json = "1"
+toml = "1.2"
+crc32fast = "1.5"
+data-encoding = "2.11"
+unicode-normalization = "0.1.26"
+redb = "5"
+time = { version = "0.3.55", default-features = false, features = ["std", "formatting", "parsing", "macros", "serde"] }
+tempfile = "3.27"
+
+# --- windows / devices ---
+midir = "0.11"
+pelite = { version = "0.10", default-features = false, features = ["std"] }
+winreg = "0.56"
+fs4 = "1.1"
+
+# --- app ---
+tracing = "0.1"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["std", "fmt", "env-filter", "ansi"] }
+tracing-appender = "0.2.6"
+directories = "6"
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+egui = { version = "0.38.1", default-features = false }
+egui_extras = { version = "0.38.1", default-features = false }
+egui_kittest = { version = "0.38.1" }
+rfd = { version = "0.18", default-features = false }
+qrcode = { version = "0.15", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+thiserror = "2"
+anyhow = "1"
+
+# --- dev ---
+proptest = "1.12"
+criterion = { version = "0.8", default-features = false }
+insta = "1.49"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+overflow-checks = true
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Crypto and hashing are painfully slow unoptimised; optimise deps in dev builds.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

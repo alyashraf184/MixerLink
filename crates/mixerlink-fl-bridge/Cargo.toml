@@ -1,0 +1,22 @@
+[package]
+name = "mixerlink-fl-bridge"
+description = "Talks to the FL Studio script over two virtual MIDI ports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mixerlink-proto.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+midir.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true
