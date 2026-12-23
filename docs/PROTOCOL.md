@@ -77,15 +77,19 @@ Separate streams mean a large project file never delays a fader move.
 * `SyncOp` = id (origin, sequence number), hybrid clock, key, value, guard.
 * **Order:** the higher `(hlc, origin)` wins for each key. Everyone applies the same rule,
   so everyone ends with the same value.
-* A clock more than 60 s ahead of ours is pulled back to ours + 60 s, so a wrong PC clock
-  cannot win forever.
+* **Wrong PC clocks:** original stamps are always compared as sent, so everyone agrees on the
+  winner. Our own clock follows a fast peer by at most 60 s, and a local edit is always
+  stamped later than the value it replaces, so a wrong clock cannot win forever. The host
+  refuses stamps more than ten years ahead.
 * Sequence numbers per origin must grow. Repeats are ignored.
 * **Guard:** CRC-32 of the channel type and plugin at that position. The receiving script
   refuses an edit whose guard differs, so a knob move cannot land on another plugin.
 * **Late join:** `SnapshotRequest` → `SnapshotBegin`, `SnapshotChunk`..., `SnapshotEnd`.
   The stream is ordered, so edits after `SnapshotEnd` are newer.
-* The baseline a computer reads from FL Studio has clock `(1, 0)` on the host and `(0, 0)`
-  elsewhere, so any real edit beats it and the host's project is the reference.
+* The baseline a computer reads from FL Studio has clock `(1, n)` on the host (`n` grows with
+  every project load) and `(0, 0)` elsewhere, so any real edit beats it and the host's
+  project is the reference.
+* The host forwards exactly the ops its own engine accepted, never the raw input.
 
 ### Rate limits per peer (host side)
 
