@@ -247,11 +247,16 @@ impl Console {
             self.waiting.push((number, guest.device));
             let known = if guest.trusted { ", known device" } else { "" };
             say(&format!(
-                "? {} wants to join (from {}, device {}{known}). Type `approve {number}` or `deny {number}`.",
+                "? {} wants to join (from {}, device number {}{known}). Type `approve {number}` or `deny {number}`.",
                 guest.name,
                 guest.addr.ip(),
-                guest.device.short()
+                guest.device.code()
             ));
+            if guest.name_in_use {
+                say(
+                    "  Careful: somebody else already has this name. Ask them to read out their device number.",
+                );
+            }
         }
     }
 
@@ -407,7 +412,15 @@ fn show_phase(s: &AppSnapshot) {
             say("Type `help` for the commands and `quit` to close the room.");
         }
         Phase::Connecting => say("Connecting ..."),
-        Phase::WaitingForApproval => say("The code is right. Waiting for the host to let you in."),
+        Phase::WaitingForApproval => {
+            say("The code is right. Waiting for the host to let you in.");
+            if let Some(device) = &s.my_device {
+                say(&format!(
+                    "Your device number, in case the host asks: {}",
+                    device.code()
+                ));
+            }
+        }
         Phase::Joined => {
             let name = s.room.as_ref().map_or("", |r| r.name.as_str());
             let role = s.my_role.map_or("", Role::label);

@@ -38,6 +38,8 @@ pub struct Config {
     pub sync_groups: BTreeSet<ParamGroup>,
     pub start_in_dry_run: bool,
     pub jam_enabled: bool,
+    /// Whether others may switch on recording, or arm a track for it, in this FL Studio.
+    pub allow_remote_record: bool,
     /// Where accepted files go. `None` = `Documents\MixerLink`.
     pub asset_dir: Option<PathBuf>,
     /// Largest file accepted from others, in MiB, 1..=4096.
@@ -68,6 +70,7 @@ impl Default for Config {
                 .collect(),
             start_in_dry_run: false,
             jam_enabled: false,
+            allow_remote_record: false,
             asset_dir: None,
             max_file_mib: 500,
             asset_quota_mib: 10_240,

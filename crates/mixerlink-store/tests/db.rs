@@ -25,9 +25,12 @@ fn alias(from: &str, to: &str) -> AliasRule {
     }
 }
 fn event(n: u64) -> AuditEntry {
+    event_of(AuditKind::Kicked, n)
+}
+fn event_of(kind: AuditKind, n: u64) -> AuditEntry {
     AuditEntry {
         at_unix_ms: n,
-        kind: AuditKind::Kicked,
+        kind,
         device: Some(device(1)),
         detail: Text::clean("test"),
     }
@@ -246,8 +249,11 @@ fn room_history_keeps_100_and_updates_in_place() {
 }
 
 #[test]
-fn audit_log_is_pruned() {
+fn frequent_events_cannot_push_out_important_ones() {
     let (_dir, path, store) = setup();
+    // SA-14: the oldest entry of all is a ban.
+    let ban = event_of(AuditKind::Banned, 0);
+    store.audit(&ban).unwrap();
     drop(store);
     // Filling 5000 rows through the public API would sync the disk 5000 times.
     {
@@ -257,19 +263,20 @@ fn audit_log_is_pruned() {
             let mut table = tx
                 .open_table(redb::TableDefinition::<u64, &[u8]>::new("audit_log"))
                 .unwrap();
-            for i in 0..5_010u64 {
+            for i in 1..5_010u64 {
                 let mut row = vec![1u8];
-                row.extend(serde_json::to_vec(&event(i)).unwrap());
+                row.extend(serde_json::to_vec(&event_of(AuditKind::FileSent, i)).unwrap());
                 table.insert(i, row.as_slice()).unwrap();
             }
         }
         tx.commit().unwrap();
     }
     let (store, _) = Store::open(&path).unwrap();
-    store.audit(&event(5_010)).unwrap();
+    store.audit(&event_of(AuditKind::FileSent, 5_010)).unwrap();
     let log = store.audit_log(usize::MAX).unwrap();
-    assert_eq!(log.len(), 5_000);
+    assert_eq!(log.len(), 5_001);
     assert_eq!(log[0].at_unix_ms, 5_010);
     assert_eq!(log[4_999].at_unix_ms, 11);
+    assert_eq!(log[5_000], ban);
     assert_eq!(store.audit_log(3).unwrap().len(), 3);
 }

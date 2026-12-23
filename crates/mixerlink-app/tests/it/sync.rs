@@ -179,6 +179,7 @@ fn live_notes_are_played_passed_on_and_ended() {
         code: RoomCode::parse(&host.code()).unwrap(),
         identity: Arc::new(DeviceIdentity::generate().unwrap().0),
         display_name: DisplayName::clean("Keys"),
+        expect: None,
         limits: NetLimits::default(),
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();

@@ -307,8 +307,17 @@ fn live_sync(ui: &mut Ui, draft: &mut Draft) {
     widgets::switch(ui, &mut config.start_in_dry_run, "Start in preview only").on_hover_text(
         "Incoming edits are listed but not applied until you switch this off in the live session.",
     );
-    widgets::switch(ui, &mut config.jam_enabled, "Play live notes together")
-        .on_hover_text("Sends the notes you play. Expect a small delay between people.");
+    widgets::switch(ui, &mut config.jam_enabled, "Play live notes from others").on_hover_text(
+        "Notes that others send are played in your FL Studio. Your own notes cannot be sent yet.",
+    );
+    widgets::switch(
+        ui,
+        &mut config.allow_remote_record,
+        "Let others start recording",
+    )
+    .on_hover_text(
+        "Off: nobody else can switch on Record or arm a track in your FL Studio. If your microphone is set up there, it could be recorded.",
+    );
 }
 
 fn look(ui: &mut Ui, draft: &mut Draft) {
@@ -535,8 +544,7 @@ fn devices(ui: &mut Ui, cx: &mut Cx<'_>) {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             widgets::cut(ui, theme::bold(name.as_str()));
                             let seen = widgets::ago(cx.now_ms, device.last_seen_unix_ms);
-                            let line =
-                                format!("Device {}, last seen {seen}", device.device.short());
+                            let line = format!("Device {}, last seen {seen}", device.device.code());
                             widgets::cut(ui, theme::small(line).color(p.muted));
                         });
                     },
@@ -566,7 +574,7 @@ fn banned(ui: &mut Ui, cx: &mut Cx<'_>) {
         widgets::card_heading(
             ui,
             "Banned devices",
-            "They are turned away even with the right room code.",
+            "They are turned away even with the right room code. A new installation of MixerLink counts as a new device.",
         );
         for (index, device) in cx.snap.banned.iter().enumerate() {
             if index > 0 {
@@ -580,7 +588,7 @@ fn banned(ui: &mut Ui, cx: &mut Cx<'_>) {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             widgets::cut(ui, theme::bold(name.as_str()));
-                            let line = format!("Device {}", device.device.short());
+                            let line = format!("Device {}", device.device.code());
                             widgets::cut(ui, theme::small(line).color(p.muted));
                         });
                     },

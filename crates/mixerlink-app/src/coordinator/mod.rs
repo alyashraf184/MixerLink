@@ -127,6 +127,13 @@ impl Limiter {
         self.allow_at(Instant::now())
     }
 
+    /// Nothing happened during the last window.
+    fn is_quiet(&self) -> bool {
+        self.hits
+            .back()
+            .is_none_or(|at| at.elapsed() >= self.window)
+    }
+
     fn allow_at(&mut self, now: Instant) -> bool {
         let window = self.window;
         self.hits
@@ -404,6 +411,7 @@ impl Coordinator {
         let now = Instant::now();
         if self.has_stats() && now >= self.next_stats {
             self.next_stats = now + STATS_EVERY;
+            self.check_table();
             self.changed();
         }
         if self.transfers_running() && now >= self.next_progress {

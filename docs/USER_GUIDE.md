@@ -27,8 +27,9 @@ No second computer? Try the [demo mode](../README.md#try-the-demo) first. Everyt
 
 1. Paste the invite. Or choose the room from the list, or type the host's address, and enter the code.
 2. Wait until the host approves you.
-3. If the room's values differ from your project, MixerLink tells you how many controls would change. **Nothing is written before you answer.**
-   Take the room's values, or keep yours and follow only new changes.
+3. If the room's values differ from your project, MixerLink tells you how many controls would change. The room's values are not written before you
+   answer: take them, or keep yours and follow only new changes. New edits made in the room are written as they arrive. If
+   you do not know the host well, switch on **Preview only** first.
 
 If the host leaves, the room closes. If your connection drops, MixerLink tries to reconnect.
 
@@ -63,7 +64,11 @@ These follow within the session, if your FL Studio version supports them. The FL
 
 When two people move the same fader, the last move wins, for everybody.
 
-**Jam** sends notes you play to the others. It is off at first. It sends notes, not sound.
+**Live notes** plays notes from others in your FL Studio. It is off at first, and it carries notes, not sound. MixerLink cannot
+send your own notes yet, because the FL Studio script does not see what you play.
+
+**Let others start recording** is off at first. While it is off, nobody else can switch on Record or arm a track in your
+FL Studio. That matters if a microphone is set up there.
 
 ### Tier 2: needs a project file
 

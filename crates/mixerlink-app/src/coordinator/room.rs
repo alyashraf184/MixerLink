@@ -9,7 +9,7 @@ use crate::wording;
 use mixerlink_crypto::random;
 use mixerlink_net::discovery::{Browser, DiscoveryEvent};
 use mixerlink_net::{
-    HostConfig, JoinConfig, NetError, NetEvent, NetLimits, Room, Target, local_addrs,
+    HostConfig, JoinConfig, KnownHost, NetError, NetEvent, NetLimits, Room, Target, local_addrs,
 };
 use mixerlink_proto::compat::Severity;
 use mixerlink_proto::control::{
@@ -19,7 +19,7 @@ use mixerlink_proto::invite::{Invite, RoomCode};
 use mixerlink_proto::limits::PROTOCOL_VERSION;
 use mixerlink_proto::{DeviceId, List, PeerId, RoomId};
 use mixerlink_store::{AuditKind, RoomHistoryEntry, TrustedDevice};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -31,11 +31,18 @@ const RETRY_FOR: Duration = Duration::from_secs(120);
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(8);
 const PALETTE: u8 = 8;
+/// A request that crossed the host's Deny on its way is answered with the same Deny.
+const DENY_COUNTS_FOR: Duration = Duration::from_secs(3);
+const CROWDED_NOTICE_EVERY: Duration = Duration::from_secs(300);
+const MAX_LEFT: usize = 16;
 
 #[derive(Debug, Clone)]
 pub(super) struct Entrance {
     pub addrs: Vec<SocketAddr>,
     pub code: RoomCode,
+    /// Set after the first time inside: everybody in the room knows the code, so coming
+    /// back by itself is only safe to the very same host.
+    pub expect: Option<KnownHost>,
 }
 
 pub(super) enum Stage {
@@ -73,6 +80,11 @@ pub(super) struct Live {
     pub colors: HashMap<PeerId, u8>,
     pub pending: Vec<PendingView>,
     wrong_codes: Limiter,
+    crowded: Limiter,
+    /// Who was turned down a moment ago.
+    denied: Vec<(DeviceId, Instant)>,
+    /// People who left, newest last, so that a ban still hits somebody who quickly runs away.
+    left: VecDeque<PeerInfo>,
     sent_status: Option<PeerStatus>,
     pub sync: Sync,
     pub setups: super::setup::Setups,
@@ -216,6 +228,12 @@ impl Coordinator {
         free
     }
 
+    /// Only for a room the user has just chosen. Coming back by itself must never undo Pause.
+    fn reset_switches(&mut self) {
+        self.paused = false;
+        self.dry_run |= self.config.start_in_dry_run;
+    }
+
     fn new_attempt(&mut self) -> u64 {
         self.attempt = self.attempt.wrapping_add(1);
         self.attempt
@@ -267,6 +285,7 @@ impl Coordinator {
                 limits: NetLimits::default(),
             },
         };
+        self.reset_switches();
         let attempt = self.new_attempt();
         self.stage = Stage::Opening;
         self.changed_now();
@@ -309,6 +328,7 @@ impl Coordinator {
             Ok(invite) => self.join(Entrance {
                 addrs: invite.addrs.into_vec(),
                 code: invite.code,
+                expect: None,
             }),
             Err(_) => self.notice(
                 Severity::Warning,
@@ -319,7 +339,11 @@ impl Coordinator {
 
     pub(super) fn join_address(&mut self, addrs: Vec<SocketAddr>, code: &str) {
         match RoomCode::parse(code) {
-            Ok(code) => self.join(Entrance { addrs, code }),
+            Ok(code) => self.join(Entrance {
+                addrs,
+                code,
+                expect: None,
+            }),
             Err(_) => self.notice(
                 Severity::Warning,
                 "That is not a complete room code. It has 12 letters and digits, like K7QF-9M2X-TR4B.",
@@ -344,6 +368,7 @@ impl Coordinator {
         if !self.is_free() {
             return;
         }
+        self.reset_switches();
         self.connect(&entrance);
         self.stage = Stage::Connecting(entrance);
         self.changed_now();
@@ -356,6 +381,7 @@ impl Coordinator {
             code: entrance.code.clone(),
             identity: self.identity.clone(),
             display_name: self.config.display_name.clone(),
+            expect: entrance.expect,
             limits: NetLimits::default(),
         };
         let done = self.done.clone();
@@ -420,7 +446,10 @@ impl Coordinator {
             }
             // The host no longer knows who we were, so this is a fresh start.
             let entrance = self.live().and_then(|live| live.entrance.clone());
+            // These events belong to the new connection, not to the room that ends here.
+            let events = self.net_events.take();
             self.end_room().await;
+            self.net_events = events;
             if let Some(entrance) = entrance {
                 self.enter_as_guest(net, me, host, name, entrance).await;
             }
@@ -440,8 +469,9 @@ impl Coordinator {
         me: PeerId,
         host: PeerId,
         name: RoomName,
-        entrance: Entrance,
+        mut entrance: Entrance,
     ) {
+        entrance.expect = net.known_host();
         let view = RoomView {
             id: net.room_id(),
             name,
@@ -463,8 +493,6 @@ impl Coordinator {
         view: RoomView,
         entrance: Option<Entrance>,
     ) {
-        self.paused = false;
-        self.dry_run |= self.config.start_in_dry_run;
         let now = self.now_ms();
         let live = Live {
             me,
@@ -477,6 +505,9 @@ impl Coordinator {
             colors: HashMap::new(),
             pending: Vec::new(),
             wrong_codes: Limiter::new(1, Duration::from_secs(10)),
+            crowded: Limiter::new(1, CROWDED_NOTICE_EVERY),
+            denied: Vec::new(),
+            left: VecDeque::new(),
             sent_status: None,
             sync: self.new_sync(me, me == host),
             setups: super::setup::Setups::default(),
@@ -503,7 +534,7 @@ impl Coordinator {
             started_unix_ms: live.started_unix_ms,
             ended_unix_ms: ended,
         };
-        self.disk.run(move |shelf| {
+        self.disk.side_note(move |shelf| {
             log_failure("room history", shelf.store.record_room(&entry));
             None
         });
@@ -527,6 +558,7 @@ impl Coordinator {
         self.new_attempt();
         self.net_events = None;
         if self.live().is_some() {
+            self.audit_repeated_downloads();
             let now = self.now_ms();
             self.record_history(Some(now));
             if self.live().is_some_and(Live::is_host) {
@@ -595,7 +627,7 @@ impl Coordinator {
 
     fn retry_failed(&mut self, error: &NetError) {
         let final_answer = match error {
-            NetError::HostNotProven => true,
+            NetError::HostNotProven | NetError::DifferentHost => true,
             NetError::Refused(reason) => matches!(
                 reason,
                 RefuseReason::Auth
@@ -606,7 +638,12 @@ impl Coordinator {
             _ => false,
         };
         if final_answer {
-            self.give_up(&wording::join_error(error));
+            let severity = if *error == NetError::DifferentHost {
+                Severity::Problem
+            } else {
+                Severity::Warning
+            };
+            self.give_up(severity, &wording::join_error(error));
             return;
         }
         if let Some(retry) = self.live_mut().and_then(|live| live.retry.as_mut()) {
@@ -617,9 +654,10 @@ impl Coordinator {
     }
 
     /// Ends a room that cannot be reached any more.
-    fn give_up(&mut self, why: &str) {
+    fn give_up(&mut self, severity: Severity, why: &str) {
         self.new_attempt();
         self.net_events = None;
+        self.audit_repeated_downloads();
         let now = self.now_ms();
         self.record_history(Some(now));
         if let Stage::InRoom(live) = std::mem::replace(&mut self.stage, Stage::Idle)
@@ -629,7 +667,7 @@ impl Coordinator {
         }
         self.compare_setups();
         self.notice(
-            Severity::Warning,
+            severity,
             format!("MixerLink could not get back into the room. {why}"),
         );
     }
@@ -652,7 +690,10 @@ impl Coordinator {
         let Some(live) = self.live_mut() else { return };
         if let Some(retry) = &mut live.retry {
             if now >= retry.give_up_at {
-                self.give_up("The host did not answer for two minutes.");
+                self.give_up(
+                    Severity::Warning,
+                    "The host did not answer for two minutes.",
+                );
             } else if retry.next_at.is_some_and(|at| now >= at) {
                 retry.next_at = None;
                 if let Some(entrance) = live.entrance.clone() {
@@ -677,7 +718,7 @@ impl Coordinator {
         };
         match event {
             NetEvent::JoinRequest { device, name, addr } => {
-                self.join_request(device, name, addr);
+                self.join_request(device, name, addr).await;
             }
             NetEvent::JoinRequestGone { device } => {
                 if let Some(live) = self.live_mut() {
@@ -688,6 +729,7 @@ impl Coordinator {
             NetEvent::PeerJoined { info } => self.peer_joined(info).await,
             NetEvent::PeerLeft { peer, reason } => self.peer_left(peer, reason).await,
             NetEvent::AuthFailed { .. } => self.wrong_code(),
+            NetEvent::DoorCrowded { addr } => self.door_crowded(addr),
             NetEvent::Joined {
                 me,
                 room_name,
@@ -744,9 +786,18 @@ impl Coordinator {
         let role_before = live.peer(live.me).map(|p| p.role);
         live.roster = roster;
         live.give_colors();
+        // Whoever left or may no longer play cannot end their notes themselves.
+        let stuck_notes = live
+            .sync
+            .playing
+            .iter()
+            .any(|id| live.peer(*id).is_none_or(|p| !p.role.may_send_edits()));
         let role = live.my_role();
         if new_people {
             self.compare_setups();
+        }
+        if stuck_notes {
+            self.silence().await;
         }
         if role_before != Some(role) {
             self.my_role_changed(role_before, role).await;
@@ -756,19 +807,62 @@ impl Coordinator {
 
     // ----- people (host) -----
 
-    fn join_request(&mut self, device: DeviceId, name: DisplayName, addr: SocketAddr) {
+    /// Whether another device already uses this name: in the room, waiting, or remembered.
+    /// Anybody can choose any name, so this may be somebody pretending to be a friend.
+    pub(super) fn name_in_use(&self, live: &Live, device: DeviceId, name: &str) -> bool {
+        let plain = |name: &str| name.trim().to_lowercase();
+        let wanted = plain(name);
+        let here = live.roster.iter().map(|p| (p.device, &p.name));
+        let waiting = live.pending.iter().map(|p| (p.device, &p.name));
+        let known = self.trusted.values().map(|d| (d.device, &d.name));
+        here.chain(waiting)
+            .chain(known)
+            .any(|(other, name)| other != device && plain(name) == wanted)
+    }
+
+    async fn join_request(&mut self, device: DeviceId, name: DisplayName, addr: SocketAddr) {
         let trusted = self.trusted.contains_key(&device);
-        let text = format!("{name} wants to join.");
         let Some(live) = self.live_mut() else { return };
+        live.denied.retain(|(_, at)| at.elapsed() < DENY_COUNTS_FOR);
+        if live.denied.iter().any(|(who, _)| *who == device) {
+            // Asked again before the host's answer had arrived.
+            if let Some(net) = live.net.clone() {
+                let _ = net.deny(device).await;
+            }
+            return;
+        }
         live.pending.retain(|p| p.device != device);
         live.pending.push(PendingView {
             device,
-            name,
+            name: name.clone(),
             addr,
             trusted,
+            // Filled in by the view, because it changes with the people around.
+            name_in_use: false,
         });
-        self.info(text);
+        let copied = self
+            .live()
+            .is_some_and(|live| self.name_in_use(live, device, &name));
+        if copied {
+            self.warn(format!(
+                "{name} wants to join, but somebody else already has this name. Compare the device number before you approve."
+            ));
+        } else {
+            self.info(format!("{name} wants to join."));
+        }
         self.changed_now();
+    }
+
+    fn door_crowded(&mut self, addr: SocketAddr) {
+        if self.live_mut().is_some_and(|live| live.crowded.allow()) {
+            self.notice(
+                Severity::Warning,
+                format!(
+                    "Somebody at {} keeps knocking, so some newcomers are turned away for a moment. If a friend cannot get in, let them try again in a minute. If it does not stop, open a new room: it gets a new code.",
+                    addr.ip()
+                ),
+            );
+        }
     }
 
     fn wrong_code(&mut self) {
@@ -789,7 +883,7 @@ impl Coordinator {
             known.name = info.name.clone();
             known.last_seen_unix_ms = now;
             let (device, name) = (info.device, info.name.clone());
-            self.disk.run(move |shelf| {
+            self.disk.side_note(move |shelf| {
                 log_failure("device", shelf.store.mark_seen(device, &name, now));
                 None
             });
@@ -805,9 +899,13 @@ impl Coordinator {
     async fn peer_left(&mut self, peer: PeerId, reason: Option<GoodbyeReason>) {
         let Some(live) = self.live_mut() else { return };
         let name = live.name_of(peer);
-        let was_here = live.peer(peer).is_some();
-        live.sync.peer_gone(peer);
-        self.stop_notes_of(peer).await;
+        let info = live.peer(peer).cloned();
+        let was_here = info.is_some();
+        live.left.extend(info);
+        if live.left.len() > MAX_LEFT {
+            live.left.pop_front();
+        }
+        live.sync.peer_gone(peer, reason);
         self.owner_left(peer).await;
         self.roster_changed().await;
         // Somebody who was turned away at the door was never announced.
@@ -855,6 +953,7 @@ impl Coordinator {
         let _ = net.deny(device).await;
         if let Some(live) = self.live_mut() {
             live.pending.retain(|p| p.device != device);
+            live.denied.push((device, Instant::now()));
         }
         self.audit(AuditKind::JoinDenied, Some(device), "");
         self.info("You turned down a join request.");
@@ -884,10 +983,20 @@ impl Coordinator {
 
     pub(super) async fn remove_peer(&mut self, peer: PeerId, ban: bool) {
         let Some(net) = self.host_net() else { return };
-        let Some(info) = self.live().and_then(|live| live.peer(peer)).cloned() else {
+        let info = self.live().and_then(|live| {
+            let gone = live.left.iter().rev().filter(|_| ban);
+            live.roster
+                .iter()
+                .chain(gone)
+                .find(|p| p.id == peer)
+                .cloned()
+        });
+        let Some(info) = info else {
+            self.notice(Severity::Info, "They have already left the room.");
             return;
         };
-        if ban && peer != net.me().unwrap_or(peer) {
+        let ban = ban && Some(peer) != net.me();
+        if ban {
             // Stored first, so the ban counts even if the program ends right now.
             let (device, name) = (info.device, info.name.clone());
             let now = self.now_ms();
@@ -900,24 +1009,23 @@ impl Coordinator {
                 },
             );
             self.trusted.remove(&device);
-            self.disk.run(move |shelf| {
-                let failed = shelf.store.ban_device(device, &name, now).err()?;
-                Some(Done::Say(
-                    Severity::Problem,
-                    format!("The ban only counts until you close MixerLink: {failed}."),
-                ))
-            });
+            self.disk.save(
+                "The ban only counts until you close MixerLink, because it could not be saved",
+                move |shelf| shelf.store.ban_device(device, &name, now),
+            );
             let _ = net.set_trusted(self.trusted_roles());
-        }
-        let (why, kind) = if ban {
-            (GoodbyeReason::Banned, AuditKind::Banned)
+            // Also removes them, whether they are in the room or waiting at the door.
+            let _ = net.set_banned(self.banned_ids());
+            if let Some(live) = self.live_mut() {
+                live.pending.retain(|p| p.device != device);
+            }
+            self.audit(AuditKind::Banned, Some(device), "");
         } else {
-            (GoodbyeReason::Kicked, AuditKind::Kicked)
-        };
-        match net.remove(peer, why).await {
-            Ok(()) => self.audit(kind, Some(info.device), ""),
-            Err(error) => {
-                self.notice(Severity::Warning, format!("That did not work: {error}."));
+            match net.remove(peer, GoodbyeReason::Kicked).await {
+                Ok(()) => self.audit(AuditKind::Kicked, Some(info.device), ""),
+                Err(error) => {
+                    self.notice(Severity::Warning, format!("That did not work: {error}."));
+                }
             }
         }
         self.changed_now();
@@ -946,13 +1054,10 @@ impl Coordinator {
                 last_seen_unix_ms: now,
             },
         );
-        self.disk.run(move |shelf| {
-            let failed = shelf.store.trust_device(device, &name, role, now).err()?;
-            Some(Done::Say(
-                Severity::Warning,
-                format!("The device could not be remembered: {failed}."),
-            ))
-        });
+        self.disk
+            .save("The device could not be remembered", move |shelf| {
+                shelf.store.trust_device(device, &name, role, now)
+            });
         self.trust_changed();
     }
 
@@ -960,13 +1065,10 @@ impl Coordinator {
         if self.trusted.remove(&device).is_none() {
             return;
         }
-        self.disk.run(move |shelf| {
-            let failed = shelf.store.forget_device(device).err()?;
-            Some(Done::Say(
-                Severity::Problem,
-                format!("The device could not be forgotten: {failed}."),
-            ))
-        });
+        self.disk.save(
+            "The device is only forgotten until you close MixerLink, because that could not be saved",
+            move |shelf| shelf.store.forget_device(device).map(drop),
+        );
         self.audit(AuditKind::DeviceForgotten, Some(device), "");
         if let Some(net) = self.hosted() {
             let _ = net.forget_device(device);
@@ -978,13 +1080,10 @@ impl Coordinator {
         let Some(gone) = self.banned.remove(&device) else {
             return;
         };
-        self.disk.run(move |shelf| {
-            let failed = shelf.store.unban_device(device).err()?;
-            Some(Done::Say(
-                Severity::Problem,
-                format!("The ban could not be removed for good: {failed}."),
-            ))
-        });
+        self.disk
+            .save("The ban could not be removed for good", move |shelf| {
+                shelf.store.unban_device(device).map(drop)
+            });
         self.audit(AuditKind::Unbanned, Some(device), "");
         if let Some(net) = self.hosted() {
             let _ = net.set_banned(self.banned_ids());

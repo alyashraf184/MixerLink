@@ -249,6 +249,7 @@ fn a_hostile_guest_gets_nothing_and_fills_nothing() {
         code: RoomCode::parse(&host.code()).unwrap(),
         identity: Arc::new(DeviceIdentity::generate().unwrap().0),
         display_name: DisplayName::clean("Mallory"),
+        expect: None,
         limits: NetLimits::default(),
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();

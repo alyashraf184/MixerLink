@@ -26,6 +26,14 @@ Get-FileHash .\MixerLink-<version>-windows-x64.zip -Algorithm SHA256
 The result must equal the line in `SHA256SUMS.txt`. The programs are not signed yet, so Windows may say
 "Windows protected your PC". Go on only if the checksum matched.
 
+The checksum finds damaged downloads. It does not prove who made the file, because both come from the same page. For that,
+each release also has an *attestation*: a signed statement that GitHub built this file from this project's code. With the
+[GitHub command line tool](https://cli.github.com) you can check it:
+
+```powershell
+gh attestation verify .\MixerLink-<version>-windows-x64.zip --repo alyashraf184/MixerLink
+```
+
 ## 2. Install loopMIDI
 
 FL Studio talks to other programs through MIDI. loopMIDI creates a *virtual MIDI cable*: a MIDI
@@ -105,6 +113,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_firewall.ps1 -WhatIf
 ```
 
 Then right-click PowerShell, choose **Run as administrator**, go to the MixerLink folder and run the same line without `-WhatIf`.
+
+A script that runs as administrator may change anything on your PC, and this one lies in a folder that other programs of
+yours can write to. So use the copy from a download you checked, and look into the file if you are unsure.
 
 * You changed the port in the settings? Add `-Port 50000` (your number).
 * You built from source? Add `-ExePath "C:\full\path\to\mixerlink-ui.exe"`.

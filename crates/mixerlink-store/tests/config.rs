@@ -147,6 +147,8 @@ fn missing_fields_use_defaults() {
     let (config, outcome) = Config::load(&path).unwrap();
     assert_eq!(outcome, LoadOutcome::Loaded);
     assert_eq!((config.port, config.sync_rate_hz), (5000, 30));
+    // SA-15: also for files from before this setting existed.
+    assert!(!config.allow_remote_record);
 }
 
 #[test]

@@ -27,6 +27,7 @@ pub const MAX_BANNED: usize = 10_000;
 pub const MAX_ALIASES: usize = 2_000;
 pub const MAX_ALIAS_FILE: usize = 1024 * 1024;
 pub const MAX_ROOM_HISTORY: usize = 100;
+/// Audit entries kept, once for the important kinds and once for the frequent ones.
 pub const MAX_AUDIT: usize = 5_000;
 
 type Rows<K> = TableDefinition<'static, K, &'static [u8]>;
@@ -36,6 +37,8 @@ const BANNED: Rows<&[u8; 32]> = TableDefinition::new("banned_devices");
 const ALIASES: Rows<&str> = TableDefinition::new("aliases");
 const ROOMS: Rows<u64> = TableDefinition::new("room_history");
 const AUDIT: Rows<u64> = TableDefinition::new("audit_log");
+/// Decisions and other rare events; see [`AuditKind::is_frequent`].
+const AUDIT_IMPORTANT: Rows<u64> = TableDefinition::new("audit_important");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustedDevice {
@@ -89,6 +92,23 @@ pub enum AuditKind {
     ScriptRemoved,
     DeviceKeyCreated,
     StorageRecovered,
+}
+
+impl AuditKind {
+    /// Events that other people can cause as often as they like. They have their own place
+    /// in the log, so they cannot push out a ban or an approval.
+    #[must_use]
+    pub const fn is_frequent(self) -> bool {
+        matches!(
+            self,
+            Self::WrongRoomCode
+                | Self::FileOffered
+                | Self::FileSent
+                | Self::FileReceived
+                | Self::FileRejected
+                | Self::BackupCreated
+        )
+    }
 }
 
 /// One security-relevant event. Never put room codes, keys or full paths in `detail`.
@@ -201,6 +221,7 @@ impl Store {
         tx.open_table(ALIASES).map_err(classify_table)?;
         tx.open_table(ROOMS).map_err(classify_table)?;
         tx.open_table(AUDIT).map_err(classify_table)?;
+        tx.open_table(AUDIT_IMPORTANT).map_err(classify_table)?;
         tx.commit().map_err(|e| other(e.into()))?;
         Ok(found)
     }
@@ -390,14 +411,24 @@ impl Store {
         self.write(|tx| Ok(tx.open_table(ROOMS)?.retain(|_, _| false)?))
     }
 
-    /// Adds an event; the oldest ones beyond 5000 are dropped.
+    /// Adds an event. The oldest beyond 5000 are dropped, separately for frequent and
+    /// important ones.
     pub fn audit(&self, entry: &AuditEntry) -> Result<(), StoreError> {
-        self.write(|tx| append(&mut tx.open_table(AUDIT)?, entry, MAX_AUDIT))
+        let table = if entry.kind.is_frequent() {
+            AUDIT
+        } else {
+            AUDIT_IMPORTANT
+        };
+        self.write(|tx| append(&mut tx.open_table(table)?, entry, MAX_AUDIT))
     }
 
-    /// Newest first.
+    /// All events, newest first.
     pub fn audit_log(&self, limit: usize) -> Result<Vec<AuditEntry>, StoreError> {
-        self.newest(AUDIT, limit.min(MAX_AUDIT))
+        let mut all: Vec<AuditEntry> = self.newest(AUDIT_IMPORTANT, limit)?;
+        all.extend(self.newest::<AuditEntry>(AUDIT, limit)?);
+        all.sort_by_key(|entry| std::cmp::Reverse(entry.at_unix_ms));
+        all.truncate(limit);
+        Ok(all)
     }
 
     // --- helpers ---

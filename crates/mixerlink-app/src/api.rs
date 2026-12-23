@@ -34,6 +34,8 @@ pub struct AppSnapshot {
     pub phase: Phase,
     pub room: Option<RoomView>,
     pub me: Option<PeerId>,
+    /// This PC's device number. People compare it when somebody asks to join.
+    pub my_device: Option<DeviceId>,
     pub my_role: Option<Role>,
     /// Everyone in the room, local user included.
     pub peers: Vec<PeerView>,
@@ -113,6 +115,8 @@ pub struct PendingView {
     pub addr: SocketAddr,
     /// This device was remembered in an earlier session.
     pub trusted: bool,
+    /// Somebody else in the room, waiting, or remembered has the same name.
+    pub name_in_use: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -223,6 +223,7 @@ struct State {
 }
 
 const ME: PeerId = PeerId([1; 16]);
+const MY_DEVICE: DeviceId = DeviceId([0xA1; 32]);
 
 impl State {
     fn new(started_unix_ms: u64) -> Self {
@@ -234,6 +235,7 @@ impl State {
         };
         let view = AppSnapshot {
             demo: true,
+            my_device: Some(MY_DEVICE),
             bridge: BridgeView {
                 state: BridgeState::Connected,
                 capabilities: Some(demo_capabilities()),
@@ -443,7 +445,7 @@ impl State {
         self.setups = HashMap::from([(ME, 0)]);
         self.view.peers = vec![PeerView {
             id: ME,
-            device: DeviceId([0xA1; 32]),
+            device: MY_DEVICE,
             name: self.view.config.display_name.clone(),
             role,
             is_me: true,
@@ -1325,6 +1327,7 @@ fn pending(name: &str, seed: u8, trusted: bool) -> PendingView {
         name: DisplayName::clean(name),
         addr: example_addr(40 + seed, 51_200),
         trusted,
+        name_in_use: false,
     }
 }
 

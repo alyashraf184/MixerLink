@@ -2,7 +2,7 @@
 
 use super::Coordinator;
 use super::room::Live;
-use crate::api::{AppSnapshot, BridgeState, BridgeView, PeerView, ScanView, SyncView};
+use crate::api::{AppSnapshot, BridgeState, BridgeView, PeerView, PendingView, ScanView, SyncView};
 use mixerlink_fl_bridge::LinkState;
 use mixerlink_proto::control::Role;
 
@@ -15,9 +15,10 @@ impl Coordinator {
             phase: self.phase(),
             room: live.map(|l| l.view.clone()),
             me: live.map(|l| l.me),
+            my_device: Some(self.identity.device_id()),
             my_role: live.map(Live::my_role),
             peers: live.map(|l| self.people(l)).unwrap_or_default(),
-            pending: live.map(|l| l.pending.clone()).unwrap_or_default(),
+            pending: live.map(|l| self.waiting(l)).unwrap_or_default(),
             discovered: self
                 .discovered
                 .iter()
@@ -42,6 +43,14 @@ impl Coordinator {
             config: self.config.clone(),
             notices: self.feed.notices(),
         }
+    }
+
+    fn waiting(&self, live: &Live) -> Vec<PendingView> {
+        let mut list = live.pending.clone();
+        for guest in &mut list {
+            guest.name_in_use = self.name_in_use(live, guest.device, &guest.name);
+        }
+        list
     }
 
     fn people(&self, live: &Live) -> Vec<PeerView> {

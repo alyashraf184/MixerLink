@@ -41,6 +41,8 @@ pub struct State {
     /// The found room whose code is being typed.
     joining: Option<(RoomId, String)>,
     answers: HashMap<DeviceId, (Role, bool)>,
+    /// Place of each waiting person in the list, and since when.
+    places: HashMap<DeviceId, (usize, f64)>,
     qr: Option<Qr>,
 }
 
@@ -357,6 +359,9 @@ fn progress(ui: &mut Ui, cx: &mut Cx<'_>) {
                 widgets::icon(ui, icon, 36.0, p.accent);
                 ui.label(theme::card_title(phase_text(cx.snap.phase)));
                 widgets::muted(ui, detail);
+                if let (Phase::WaitingForApproval, Some(me)) = (cx.snap.phase, cx.snap.my_device) {
+                    widgets::muted(ui, format!("Your device number: {}", me.code()));
+                }
                 ui.add_space(S2);
                 if ui.add(Btn::new("Cancel").icon(Icon::Cross)).clicked() {
                     cx.send(AppCommand::LeaveRoom);
@@ -388,6 +393,9 @@ fn hosting(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
     let known = &cx.snap.pending;
     state
         .answers
+        .retain(|id, _| known.iter().any(|p| p.device == *id));
+    state
+        .places
         .retain(|id, _| known.iter().any(|p| p.device == *id));
     heading(ui, "Your room is open", "", |ui| {
         leave_button(
@@ -526,8 +534,33 @@ fn approvals(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
             .answers
             .entry(person.device)
             .or_insert((default_role, false));
-        ui.push_id(person.device, |ui| approval(ui, cx.out, person, answer));
+        let settled = settled(ui, &mut state.places, person.device, index);
+        ui.push_id(person.device, |ui| {
+            approval(ui, cx.out, person, answer, settled);
+        });
     }
+}
+
+/// `false` just after a card appeared or moved. Its buttons do nothing then, so a click that
+/// was meant for somebody else cannot let the wrong person in.
+fn settled(
+    ui: &Ui,
+    places: &mut HashMap<DeviceId, (usize, f64)>,
+    device: DeviceId,
+    index: usize,
+) -> bool {
+    const PAUSE: f64 = 0.8;
+    let now = ui.input(|i| i.time);
+    let place = places.entry(device).or_insert((index, now));
+    if place.0 != index {
+        *place = (index, now);
+    }
+    let left = PAUSE - (now - place.1);
+    if left > 0.0 {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+    left <= 0.0
 }
 
 fn approval(
@@ -535,6 +568,7 @@ fn approval(
     out: &mut Vec<AppCommand>,
     person: &PendingView,
     (role, remember): &mut (Role, bool),
+    settled: bool,
 ) {
     let p = Palette::of(ui);
     widgets::sides(
@@ -545,7 +579,7 @@ fn approval(
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 widgets::cut(ui, theme::bold(name));
-                let device = format!("Device {} at {}", person.device.short(), person.addr.ip());
+                let device = format!("Device {} at {}", person.device.code(), person.addr.ip());
                 widgets::cut(ui, theme::small(device).color(p.muted));
             });
         },
@@ -555,11 +589,22 @@ fn approval(
                     .on_hover_text("You remembered this device in an earlier session.");
             } else {
                 widgets::chip(ui, Some(Icon::Question), "New device", p.warn).on_hover_text(
-                    "Names can be faked. Ask the person to read out their device number if you are unsure.",
+                    "Names can be faked. If you are unsure, ask the person to read out the device number on their screen.",
                 );
             }
         },
     );
+    if person.name_in_use {
+        widgets::row(ui, |ui| {
+            widgets::icon(ui, Icon::Warning, 18.0, p.warn);
+            ui.label(
+                theme::small(
+                    "Somebody you know already uses this name. Compare the device number.",
+                )
+                .color(p.warn),
+            );
+        });
+    }
     widgets::field(ui, "Role", role_meaning(*role), None, |ui| {
         role_picker(ui, "role", role, 150.0)
     });
@@ -569,7 +614,7 @@ fn approval(
     ui.add_space(S1);
     widgets::row(ui, |ui| {
         if ui
-            .add(Btn::new("Approve").icon(Icon::Check).primary())
+            .add_enabled(settled, Btn::new("Approve").icon(Icon::Check).primary())
             .clicked()
         {
             out.push(AppCommand::Approve {
@@ -578,7 +623,10 @@ fn approval(
                 remember: *remember,
             });
         }
-        if ui.add(Btn::new("Deny").icon(Icon::Cross)).clicked() {
+        if ui
+            .add_enabled(settled, Btn::new("Deny").icon(Icon::Cross))
+            .clicked()
+        {
             out.push(AppCommand::Deny {
                 device: person.device,
             });

@@ -13,7 +13,7 @@ use mixerlink_fl_bridge::{BridgeEvent, LinkState};
 use mixerlink_net::Target;
 use mixerlink_proto::bridge::{Capabilities, Change};
 use mixerlink_proto::compat::Severity;
-use mixerlink_proto::control::Role;
+use mixerlink_proto::control::{GoodbyeReason, Role};
 use mixerlink_proto::daw::{JamEvent, LockTarget, ParamKey};
 use mixerlink_proto::hlc::Hlc;
 use mixerlink_proto::sync_msg::{SyncMsg, SyncOp};
@@ -67,14 +67,31 @@ pub(super) struct Sync {
     /// Collected while coming back, to find edits that got lost with the connection.
     host_state: Option<HostState>,
     snapshots_sent: HashMap<PeerId, Limiter>,
+    /// The user was told that the engine's table is nearly full.
+    warned_full: bool,
     /// People whose live notes may still sound.
-    playing: HashSet<PeerId>,
+    pub playing: HashSet<PeerId>,
     pub ops_in: u64,
     pub ops_out: u64,
     pub last_edit_ms: Option<u64>,
 }
 
 impl Sync {
+    fn new(engine: SyncEngine) -> Self {
+        Self {
+            engine,
+            question: None,
+            waiting_until: None,
+            host_state: None,
+            snapshots_sent: HashMap::new(),
+            warned_full: false,
+            playing: HashSet::new(),
+            ops_in: 0,
+            ops_out: 0,
+            last_edit_ms: None,
+        }
+    }
+
     pub fn ask_again_at(&self) -> Option<Instant> {
         self.waiting_until
     }
@@ -84,8 +101,18 @@ impl Sync {
             .insert(peer, Limiter::new(3, Duration::from_secs(10)));
     }
 
-    pub fn peer_gone(&mut self, peer: PeerId) {
+    pub fn peer_gone(&mut self, peer: PeerId, reason: Option<GoodbyeReason>) {
         self.snapshots_sent.remove(&peer);
+        if matches!(reason, Some(GoodbyeReason::Kicked | GoodbyeReason::Banned)) {
+            self.engine.forget_origin(peer);
+        }
+    }
+
+    /// `true` once per room, when the engine's table is nearly full.
+    fn fills_up(&mut self) -> bool {
+        let news = !self.warned_full && self.engine.is_nearly_full();
+        self.warned_full |= news;
+        news
     }
 }
 
@@ -103,21 +130,12 @@ impl Coordinator {
         });
         engine.set_groups(self.config.sync_groups.clone());
         engine.set_dry_run(self.dry_run);
+        engine.set_allow_recording(self.config.allow_remote_record);
         for lock in &self.locks {
             engine.set_lock(*lock, true);
         }
         engine.load_baseline(self.fl.values.values().cloned().collect());
-        Sync {
-            engine,
-            question: None,
-            waiting_until: None,
-            host_state: None,
-            snapshots_sent: HashMap::new(),
-            playing: HashSet::new(),
-            ops_in: 0,
-            ops_out: 0,
-            last_edit_ms: None,
-        }
+        Sync::new(engine)
     }
 
     // ----- FL Studio -----
@@ -436,6 +454,9 @@ impl Coordinator {
             .set_permissions(now.may_send_edits(), now.receives_edits());
         let Some(before) = before else { return };
         self.notice(Severity::Info, format!("Your role is now {}.", now.label()));
+        if !now.receives_edits() {
+            self.silence().await;
+        }
         if now.receives_edits() && !before.receives_edits() {
             // Until now nothing was written here, so ask before taking over anything.
             self.request_snapshot().await;
@@ -522,6 +543,12 @@ impl Coordinator {
         let may_play = self.config.jam_enabled && !self.paused && !self.dry_run;
         let Some(live) = self.live_mut() else { return };
         let origin = if live.is_host() { from } else { origin };
+        // A note can still be on its way when its player loses the right to play. Nobody
+        // would ever end it. Ending notes is always fine.
+        let may_start = live.peer(origin).is_some_and(|p| p.role.may_send_edits());
+        if !may_start && !matches!(event, JamEvent::NoteOff { .. } | JamEvent::AllNotesOff) {
+            return;
+        }
         if live.is_host()
             && let Some(net) = &live.net
         {
@@ -533,7 +560,7 @@ impl Coordinator {
         }
         if event == JamEvent::AllNotesOff {
             live.sync.playing.remove(&origin);
-        } else if live.peer(origin).is_some() {
+        } else if may_start {
             live.sync.playing.insert(origin);
         }
         self.bridge.jam(event).await;
@@ -549,12 +576,16 @@ impl Coordinator {
         }
     }
 
-    pub(super) async fn stop_notes_of(&mut self, peer: PeerId) {
+    /// Host: says it once per room, because only a new room helps.
+    pub(super) fn check_table(&mut self) {
         if self
-            .live()
-            .is_some_and(|live| live.sync.playing.contains(&peer))
+            .live_mut()
+            .is_some_and(|live| live.is_host() && live.sync.fills_up())
         {
-            self.silence().await;
+            self.notice(
+                Severity::Warning,
+                "This room has changed almost as many different controls as MixerLink can remember. When the list is full, new controls no longer sync. Everybody saves, then you open a new room.",
+            );
         }
     }
 
@@ -570,5 +601,87 @@ impl Live {
         {
             tracing::debug!(%error, "edits were not sent");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mixerlink_proto::daw::ParamValue;
+    use mixerlink_proto::sync_msg::OpId;
+    use mixerlink_sync::MAX_KEYS_PER_PEER;
+
+    const NOW: u64 = 1_800_000_000_000;
+    const GUEST: PeerId = PeerId([2; 16]);
+
+    fn host() -> Sync {
+        Sync::new(SyncEngine::new(SyncConfig {
+            me: PeerId([1; 16]),
+            is_host: true,
+            max_rate_hz: 30,
+            echo_window_ms: ECHO_WINDOW_MS,
+        }))
+    }
+
+    /// A different step of the step sequencer for every number.
+    fn step(n: usize) -> ParamKey {
+        let part = |n: usize| u16::try_from(n).unwrap();
+        ParamKey::Step {
+            pattern: part(n / 12_800 + 1),
+            channel: part(n / 128 % 100),
+            step: part(n % 128),
+        }
+    }
+
+    /// Sends the guest's edit of every step in `range` and counts the accepted ones.
+    fn edits(sync: &mut Sync, range: std::ops::Range<usize>) -> usize {
+        let ops: Vec<SyncOp> = range
+            .map(|n| SyncOp {
+                id: OpId {
+                    origin: GUEST,
+                    seq: n as u64 + 1,
+                },
+                hlc: Hlc {
+                    wall_ms: NOW,
+                    counter: 0,
+                },
+                key: step(n),
+                value: ParamValue::Bool(true),
+                guard: 1,
+            })
+            .collect();
+        sync.engine.remote_ops(ops, NOW).len()
+    }
+
+    /// SA-04: only throwing somebody out frees their share; leaving does not.
+    #[test]
+    fn a_removed_person_starts_with_a_new_share() {
+        let mut sync = host();
+        let many = MAX_KEYS_PER_PEER + 10;
+        assert_eq!(edits(&mut sync, 0..many), MAX_KEYS_PER_PEER);
+        sync.peer_gone(GUEST, None);
+        assert_eq!(edits(&mut sync, many..many + 10), 0);
+        sync.peer_gone(GUEST, Some(GoodbyeReason::Kicked));
+        assert_eq!(edits(&mut sync, many + 10..many + 20), 10);
+    }
+
+    /// SA-04: the warning comes before the table is full, and once.
+    #[test]
+    fn a_full_table_is_announced_once() {
+        let mut sync = host();
+        let state = |n: usize| -> Vec<Change> {
+            (0..n)
+                .map(|n| Change {
+                    key: step(n),
+                    value: ParamValue::Bool(true),
+                    guard: 1,
+                })
+                .collect()
+        };
+        sync.engine.load_baseline(state(1_000));
+        assert!(!sync.fills_up());
+        sync.engine.load_baseline(state(MAX_KEYS - 1_000));
+        assert!(sync.fills_up());
+        assert!(!sync.fills_up());
     }
 }

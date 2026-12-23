@@ -261,7 +261,7 @@ fn manage_menu(ui: &mut Ui, cx: &mut Cx<'_>, peer: &PeerView, name: &str) {
         {
             *cx.confirm = Some(Confirm {
                 title: format!("Ban {name}?"),
-                body: "They are disconnected, and this device cannot ask to join your rooms again."
+                body: "They are disconnected, and this device is turned away from now on. A new installation of MixerLink counts as a new device, so use a new room code too."
                     .into(),
                 action: "Ban",
                 command: AppCommand::Ban(peer.id),

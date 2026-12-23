@@ -18,15 +18,15 @@ use mixerlink_ui::theme;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Shows one fixed snapshot and writes down the commands.
+/// Shows a given snapshot and writes down the commands.
 struct Recorder {
-    snapshot: Arc<AppSnapshot>,
+    snapshot: Mutex<Arc<AppSnapshot>>,
     commands: Mutex<Vec<AppCommand>>,
 }
 
 impl Backend for Recorder {
     fn snapshot(&self) -> Arc<AppSnapshot> {
-        Arc::clone(&self.snapshot)
+        Arc::clone(&self.snapshot.lock().unwrap())
     }
     fn send(&self, command: AppCommand) {
         self.commands.lock().unwrap().push(command);
@@ -49,7 +49,7 @@ struct Window {
 impl Window {
     fn sized(snapshot: AppSnapshot, screen: Screen, size: [f32; 2]) -> Self {
         let recorder = Arc::new(Recorder {
-            snapshot: Arc::new(snapshot),
+            snapshot: Mutex::new(Arc::new(snapshot)),
             commands: Mutex::default(),
         });
         let backend: Arc<dyn Backend> = recorder.clone();
@@ -331,6 +331,46 @@ fn approving_and_denying() {
         other => panic!("{other:?}"),
     }
     assert!(matches!(window.command("Deny"), AppCommand::Deny { device: d } if d == device));
+}
+
+#[test]
+fn a_click_cannot_hit_the_card_that_moved_up() {
+    let mut snapshot = demo();
+    let mut second = snapshot.pending[0].clone();
+    second.device = DeviceId([7; 32]);
+    second.name = DisplayName::clean("Stranger");
+    snapshot.pending.truncate(1);
+    snapshot.pending.push(second.clone());
+    let mut window = Window::open(snapshot.clone(), Screen::Home);
+    // The first person is gone, and the stranger's card takes that place.
+    snapshot.pending.remove(0);
+    *window.recorder.snapshot.lock().unwrap() = Arc::new(snapshot);
+    window.harness.run_steps(1);
+    window.take();
+    window.harness.get_by_label("Approve").click();
+    window.harness.run_steps(1);
+    assert!(window.take().is_empty(), "the click came too early");
+    window.settle();
+    match window.command("Approve") {
+        AppCommand::Approve { device, .. } => assert_eq!(device, second.device),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_waiting_guest_sees_the_number_the_host_sees() {
+    let mut snapshot = demo();
+    let device = DeviceId([0x5A; 32]);
+    snapshot.phase = Phase::WaitingForApproval;
+    snapshot.my_device = Some(device);
+    let window = Window::open(snapshot, Screen::Home);
+    assert!(window.shows(&device.code()));
+
+    let mut snapshot = demo();
+    snapshot.pending[0].device = device;
+    snapshot.pending[0].name_in_use = true;
+    let window = Window::open(snapshot, Screen::Home);
+    assert!(window.shows(&device.code()) && window.shows("already uses this name"));
 }
 
 #[test]

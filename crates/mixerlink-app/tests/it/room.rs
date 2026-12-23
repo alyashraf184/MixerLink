@@ -79,6 +79,8 @@ fn deny_kick_and_ban() {
     guest.wait_notice("did not let you in");
     guest.wait_phase(Phase::Idle);
 
+    // A denied device has to wait before it may ask again, so somebody else goes on.
+    let guest = Pc::new("Gil");
     guest.join(&host, Role::CoOp);
     host.send(AppCommand::Kick(guest.id()));
     guest.wait_notice("removed you");

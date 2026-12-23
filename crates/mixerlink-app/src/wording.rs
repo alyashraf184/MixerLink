@@ -14,11 +14,13 @@ pub(crate) const fn refused(reason: RefuseReason) -> &'static str {
             "The room code is wrong. Compare it with the host's code; every new room has a new one."
         }
         RefuseReason::LockedOut => {
-            "There were too many wrong room codes from this PC. Wait a minute, then try again."
+            "The host's MixerLink is not letting this PC in for a while, because of too many wrong room codes or too many messages. Wait a few minutes, then try again."
         }
         RefuseReason::RoomFull => "The room is full.",
         RefuseReason::Banned => "The host has banned this PC from their rooms.",
-        RefuseReason::DeniedByHost => "The host did not let you in.",
+        RefuseReason::DeniedByHost => {
+            "The host did not let you in. If that was a mistake, talk to them and ask again in a few minutes."
+        }
         RefuseReason::Timeout => "The host did not answer in time. Ask them, then try again.",
     }
 }
@@ -28,6 +30,10 @@ pub(crate) fn join_error(error: &NetError) -> String {
         NetError::Refused(reason) => refused(*reason).to_owned(),
         NetError::HostNotProven => {
             "Whoever answered at that address does not know this room code. Check the address and the code."
+                .to_owned()
+        }
+        NetError::DifferentHost => {
+            "A different PC answered in place of the host. It knows the room code, so it may be somebody who was in the room and now pretends to be the host. Ask the host for a new invite before you join again."
                 .to_owned()
         }
         NetError::Unreachable | NetError::Timeout | NetError::Closed => {

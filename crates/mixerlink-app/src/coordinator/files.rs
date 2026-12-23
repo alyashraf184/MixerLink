@@ -5,7 +5,7 @@
 //! who may ask for what.
 
 use super::room::Live;
-use super::{Coordinator, Done, crashed};
+use super::{Coordinator, Done, Limiter, crashed};
 use crate::api::{OfferView, TransferState};
 use crate::transfer::{self, Destination, Pull, Pulled, TransferError};
 use mixerlink_assets::{AssetError, AssetLimits, Offered};
@@ -14,21 +14,34 @@ use mixerlink_net::{BulkStream, Target};
 use mixerlink_proto::bulk::BulkRefusal;
 use mixerlink_proto::compat::Severity;
 use mixerlink_proto::control::{ControlMsg, FileOffer, Note, OfferKind};
-use mixerlink_proto::{OfferId, PeerId, Text};
+use mixerlink_proto::limits::MAX_PEERS;
+use mixerlink_proto::{DeviceId, OfferId, PeerId, Text};
 use mixerlink_store::AuditKind;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 /// Offers one person may have in the list.
 pub(super) const MAX_OFFERS_PER_PEER: usize = 50;
+/// Offers in the whole list, because people come and go.
+const MAX_OFFERS: usize = 400;
 /// Own downloads at the same time; more wait in line.
 const MAX_PULLS: usize = 3;
 /// Transfers we send or pass on at the same time, for one person and altogether.
 const MAX_SENDS_PER_PEER: usize = 3;
 const MAX_SENDS: usize = 12;
 const MIB: u64 = 1024 * 1024;
+/// Downloads one device may start per minute: everything one person offers, twice.
+const MAX_STARTS: usize = 2 * MAX_OFFERS_PER_PEER;
+const STARTS_WINDOW: Duration = Duration::from_secs(60);
+/// Downloads of the same file by the same device within this time share a line in the log.
+const REPEAT_WINDOW: Duration = Duration::from_secs(600);
+/// Devices and downloads remembered for these two limits.
+const MAX_REMEMBERED: usize = 1_024;
 
 /// A running transfer. Dropping it cancels the transfer.
 struct Running {
@@ -90,14 +103,31 @@ impl Entry {
 struct Sending {
     offer: OfferId,
     to: PeerId,
+    device: DeviceId,
     ours: bool,
     running: Running,
+}
+
+/// Downloads that already have a line in the security log.
+struct Repeated {
+    name: String,
+    since: Instant,
+    more: u32,
+}
+
+impl Repeated {
+    fn text(&self) -> Option<String> {
+        (self.more > 0).then(|| format!("{} ({} more times)", self.name, self.more))
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Files {
     entries: Vec<Entry>,
     sending: Vec<Sending>,
+    /// Kept by device, so that reconnecting does not start the count again.
+    starts: HashMap<DeviceId, Limiter>,
+    repeated: HashMap<(OfferId, DeviceId), Repeated>,
 }
 
 impl Files {
@@ -108,17 +138,58 @@ impl Files {
     /// Makes room for one more offer of `owner` by dropping one that is over.
     fn has_room_for(&mut self, owner: PeerId) -> bool {
         let theirs = |e: &Entry| e.offer.owner == owner;
-        if self.entries.iter().filter(|e| theirs(e)).count() < MAX_OFFERS_PER_PEER {
+        let too_many = self.entries.iter().filter(|e| theirs(e)).count() >= MAX_OFFERS_PER_PEER;
+        if !too_many && self.entries.len() < MAX_OFFERS {
             return true;
         }
         let over = self
             .entries
             .iter()
-            .position(|e| theirs(e) && !e.live && e.pull.is_none());
+            .position(|e| (theirs(e) || !too_many) && !e.live && e.pull.is_none());
         if let Some(over) = over {
             self.entries.remove(over);
         }
         over.is_some()
+    }
+
+    /// Whether this device may start another download now. `max` per minute.
+    fn may_start(&mut self, device: DeviceId, max: usize) -> bool {
+        if self.starts.len() >= MAX_REMEMBERED {
+            self.starts.retain(|_, starts| !starts.is_quiet());
+        }
+        self.starts
+            .entry(device)
+            .or_insert_with(|| Limiter::new(max, STARTS_WINDOW))
+            .allow()
+    }
+
+    /// Counts a finished download. Returns the lines for the security log.
+    fn count_download(
+        &mut self,
+        id: OfferId,
+        device: DeviceId,
+        name: &str,
+        now: Instant,
+    ) -> Vec<String> {
+        if let Some(known) = self.repeated.get_mut(&(id, device))
+            && now.saturating_duration_since(known.since) < REPEAT_WINDOW
+        {
+            known.more = known.more.saturating_add(1);
+            return Vec::new();
+        }
+        let mut lines = Vec::new();
+        if self.repeated.len() >= MAX_REMEMBERED {
+            lines.extend(self.repeated.drain().filter_map(|(_, r)| r.text()));
+        }
+        let first = Repeated {
+            name: name.to_owned(),
+            since: now,
+            more: 0,
+        };
+        let before = self.repeated.insert((id, device), first);
+        lines.extend(before.and_then(|r| r.text()));
+        lines.push(name.to_owned());
+        lines
     }
 
     fn stop_sending(&mut self, matches: impl Fn(&Sending) -> bool) {
@@ -353,6 +424,10 @@ impl Coordinator {
             offer.owner = from;
         }
         let (id, owner) = (offer.id, offer.owner);
+        if live.peer(owner).is_none() {
+            tracing::warn!("ignored an offer of somebody who is not in the room");
+            return;
+        }
         let mut news = true;
         if let Some(known) = live.files.find(id) {
             // Only the very same file may come back under a known number, because the user
@@ -369,7 +444,7 @@ impl Coordinator {
         } else if live.files.has_room_for(owner) {
             live.files.entries.push(Entry::new(offer.clone(), None));
         } else {
-            tracing::warn!("ignored an offer: too many from one person");
+            tracing::warn!("ignored an offer: there are too many");
             return;
         }
         let text = format!("{} offers {}.", live.name_of(owner), offer.path.file_name());
@@ -648,24 +723,30 @@ impl Coordinator {
         let Some(room) = live.net.clone() else { return };
         let me = live.me;
         // A guest only ever hears from the host. The host serves people who are in the room.
-        let known = live.peer(from).is_some();
+        let device = live.peer(from).map(|p| p.device);
+        // The host asks on behalf of everybody else in the room.
+        let max_starts = if live.is_host() {
+            MAX_STARTS
+        } else {
+            MAX_STARTS * MAX_PEERS
+        };
         let files = &mut live.files;
         let theirs = files.sending.iter().filter(|s| s.to == from).count();
-        let busy = files.sending.len() >= MAX_SENDS || theirs >= MAX_SENDS_PER_PEER;
+        let busy = files.sending.len() >= MAX_SENDS
+            || theirs >= MAX_SENDS_PER_PEER
+            || !device.is_some_and(|device| files.may_start(device, max_starts));
         let entry = files
             .entries
             .iter()
             .find(|e| e.offer.id == id && e.live && e.offer.owner != from);
-        let refusal = match entry {
-            Some(_) if known && busy => Some(BulkRefusal::Busy),
-            Some(_) if known => None,
-            _ => Some(BulkRefusal::Unavailable),
-        };
-        let (Some(entry), None) = (entry, refusal) else {
-            let why = refusal.unwrap_or(BulkRefusal::Unavailable);
-            tokio::spawn(transfer::refuse(stream, why));
+        let (Some(entry), Some(device)) = (entry, device) else {
+            tokio::spawn(transfer::refuse(stream, BulkRefusal::Unavailable));
             return;
         };
+        if busy {
+            tokio::spawn(transfer::refuse(stream, BulkRefusal::Busy));
+            return;
+        }
         let progress = Arc::new(AtomicU64::new(0));
         let (cancel, cancelled) = oneshot::channel();
         let owner = entry.offer.owner;
@@ -688,6 +769,7 @@ impl Coordinator {
         live.files.sending.push(Sending {
             offer: id,
             to: from,
+            device,
             ours,
             running: Running {
                 job,
@@ -705,12 +787,21 @@ impl Coordinator {
             return;
         };
         let finished = sending.swap_remove(at);
+        let device = finished.device;
         let name = live.files.find(finished.offer).map(|e| e.name());
         if let (Some(name), true) = (name, finished.ours) {
             match result {
                 Ok(()) => {
-                    self.audit(AuditKind::FileSent, None, &name);
-                    self.info(format!("{name} was sent."));
+                    let now = Instant::now();
+                    let lines = live
+                        .files
+                        .count_download(finished.offer, device, &name, now);
+                    if !lines.is_empty() {
+                        self.info(format!("{name} was sent."));
+                    }
+                    for line in lines {
+                        self.audit(AuditKind::FileSent, Some(device), &line);
+                    }
                 }
                 Err(TransferError::File(error)) => self.notice(
                     Severity::Warning,
@@ -720,5 +811,85 @@ impl Coordinator {
             }
         }
         self.changed_now();
+    }
+
+    /// The room ends: writes down downloads that were only counted so far.
+    pub(super) fn audit_repeated_downloads(&mut self) {
+        let Some(files) = self.files() else { return };
+        let repeated = std::mem::take(&mut files.repeated);
+        for ((_, device), download) in repeated {
+            if let Some(text) = download.text() {
+                self.audit(AuditKind::FileSent, Some(device), &text);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mixerlink_proto::ContentHash;
+    use mixerlink_proto::path_rules::SafeRelPath;
+
+    fn offer(n: u16, owner: u8) -> FileOffer {
+        let mut id = [0; 16];
+        id[..2].copy_from_slice(&n.to_le_bytes());
+        FileOffer {
+            id: OfferId(id),
+            owner: PeerId([owner; 16]),
+            kind: OfferKind::Sample,
+            path: SafeRelPath::parse("kick.wav").unwrap(),
+            size: 1_000,
+            hash: ContentHash([1; 32]),
+            note: Note::default(),
+            fl_version: None,
+            created_unix_ms: 1,
+        }
+    }
+
+    /// SA-09: also when people come and go, or are made up.
+    #[test]
+    fn the_list_of_offers_has_a_total_limit() {
+        let mut files = Files::default();
+        for n in 0..1_000 {
+            let owner = u8::try_from(n / 20).unwrap();
+            if files.has_room_for(PeerId([owner; 16])) {
+                files.entries.push(Entry::new(offer(n, owner), None));
+            }
+        }
+        assert_eq!(files.entries.len(), MAX_OFFERS);
+        // Offers that are over make room for new ones.
+        files.entries[7].withdraw();
+        assert!(files.has_room_for(PeerId([99; 16])));
+        assert!(files.entries.len() < MAX_OFFERS);
+    }
+
+    /// SA-01: a guest cannot start downloads without end, whatever connection it uses.
+    #[test]
+    fn downloads_per_device_are_limited() {
+        let mut files = Files::default();
+        let (ana, ben) = (DeviceId([1; 32]), DeviceId([2; 32]));
+        let started = (0..1_000)
+            .filter(|_| files.may_start(ana, MAX_STARTS))
+            .count();
+        assert_eq!(started, MAX_STARTS);
+        assert!(files.may_start(ben, MAX_STARTS));
+    }
+
+    /// SA-01 and SA-14: the same download again and again is one line, then a sum.
+    #[test]
+    fn repeated_downloads_share_a_line() {
+        let mut files = Files::default();
+        let (ana, ben) = (DeviceId([1; 32]), DeviceId([2; 32]));
+        let id = OfferId([1; 16]);
+        let start = Instant::now();
+        let first = files.count_download(id, ana, "kick.wav", start);
+        assert_eq!(first, ["kick.wav"]);
+        for _ in 0..500 {
+            assert!(files.count_download(id, ana, "kick.wav", start).is_empty());
+        }
+        assert_eq!(files.count_download(id, ben, "kick.wav", start).len(), 1);
+        let later = files.count_download(id, ana, "kick.wav", start + REPEAT_WINDOW);
+        assert_eq!(later, ["kick.wav (500 more times)", "kick.wav"]);
     }
 }

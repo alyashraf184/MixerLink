@@ -5,5 +5,6 @@
 mod common;
 mod files;
 mod room;
+mod security;
 mod sync;
 mod system;

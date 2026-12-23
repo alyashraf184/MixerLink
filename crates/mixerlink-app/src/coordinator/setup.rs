@@ -295,7 +295,7 @@ impl Coordinator {
     }
 
     pub(super) fn set_aliases(&mut self, rules: Vec<AliasRule>) {
-        self.disk.run(move |shelf| {
+        self.disk.decide(move |shelf| {
             Some(match replace_aliases(&shelf.store, &rules) {
                 Ok(stored) => Done::Aliases(stored),
                 Err(error) => Done::Say(
@@ -372,13 +372,10 @@ impl Coordinator {
     /// Writes the current settings to the disk.
     pub(super) fn store_config(&self) {
         let config = self.config.clone();
-        self.disk.run(move |shelf| {
-            let failed = config.save(&shelf.dirs.config_file).err()?;
-            Some(Done::Say(
-                Severity::Warning,
-                format!("The settings only count until you close MixerLink: {failed}."),
-            ))
-        });
+        self.disk.save(
+            "The settings only count until you close MixerLink, because they could not be saved",
+            move |shelf| config.save(&shelf.dirs.config_file),
+        );
     }
 
     pub(super) async fn save_config(&mut self, config: Config) {
@@ -397,9 +394,11 @@ impl Coordinator {
             self.bridge.configure(&self.config.sync_groups).await;
         }
         let (groups, rate) = (self.config.sync_groups.clone(), self.config.sync_rate_hz);
+        let record = self.config.allow_remote_record;
         if let Some(live) = self.live_mut() {
             live.sync.engine.set_groups(groups);
             live.sync.engine.set_rate_hz(rate);
+            live.sync.engine.set_allow_recording(record);
         }
         if old.jam_enabled && !self.config.jam_enabled {
             self.silence().await;

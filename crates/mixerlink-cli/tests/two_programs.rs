@@ -91,7 +91,12 @@ fn host_and_guest_meet() {
 
     let mut guest = Program::start(&["join", "--addr", address, "--no-fl"], Some(code));
     guest.line("Waiting for the host");
-    host.line("wants to join (from 127.0.0.1");
+    // SA-12: both sides see the same number and can compare it.
+    let number = guest.line("Your device number");
+    let number = number.split_whitespace().last().unwrap();
+    assert_eq!(number.len(), 24);
+    let request = host.line("wants to join (from 127.0.0.1");
+    assert!(request.contains(number), "{request}");
     host.type_line("approve 1 follow");
     guest.line("You are in \"Beats\" as Follow");
     host.line("joined as Follow");

@@ -1,7 +1,9 @@
 //! The support log: a text file the user can read and attach to a bug report.
 //!
-//! It holds versions, checks, counters and the last log lines. It never holds room codes,
-//! names of people, rooms or files, folders, or addresses.
+//! It holds versions, checks, counters and the last log lines. Room codes, network addresses,
+//! the Windows user name, the user's own name in MixerLink and the names of shared files are
+//! replaced by a placeholder. Other folder names can remain in the log lines, so the user is
+//! asked to read the file before sharing it.
 
 use crate::api::{HealthCheck, Phase};
 use crate::logging;
@@ -10,6 +12,7 @@ use mixerlink_proto::bridge::Capabilities;
 use mixerlink_proto::control::Role;
 use mixerlink_proto::limits::PROTOCOL_VERSION;
 use mixerlink_proto::manifest::SetupManifest;
+use mixerlink_proto::path_rules::{PROJECT_EXTENSION, SAMPLE_EXTENSIONS};
 use mixerlink_scanner::redact::Redactor;
 use mixerlink_store::Config;
 use mixerlink_sync::SyncStats;
@@ -52,7 +55,7 @@ fn build(facts: &Facts, redactor: Redactor) -> Value {
     let strict = redactor.clone().hide_ip_addresses(true);
     let log: Vec<String> = logging::last_lines(&facts.logs, MAX_LOG_LINES)
         .iter()
-        .map(|line| strict.redact_text(line))
+        .map(|line| hide_file_names(&strict.redact_text(line)))
         .collect();
     let health: Vec<Value> = facts
         .health
@@ -123,6 +126,43 @@ fn build(facts: &Facts, redactor: Redactor) -> Value {
     })
 }
 
+/// Hides projects and samples, together with their folders. Names can contain spaces, so
+/// everything goes, back to a character that no Windows file name contains. That can hide a
+/// few words too many, which is better than too few.
+fn hide_file_names(line: &str) -> String {
+    let mut kept = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some((before, after)) = split_at_file(rest) {
+        let is_border = |c: char| matches!(c, '"' | '<' | '>' | '|' | ':' | '?' | '*');
+        let border = before.rfind(is_border).map_or(0, |at| at + 1);
+        kept.push_str(before.get(..border).unwrap_or_default());
+        kept.push_str("<file hidden>");
+        rest = after;
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// Splits a line around the first file extension of something that can be shared.
+fn split_at_file(line: &str) -> Option<(&str, &str)> {
+    line.match_indices('.').find_map(|(dot, _)| {
+        let after_dot = line.get(dot + 1..)?;
+        let end = after_dot
+            .find(|c: char| !c.is_alphanumeric())
+            .unwrap_or(after_dot.len());
+        let word = after_dot.get(..end)?;
+        let shared = SAMPLE_EXTENSIONS
+            .iter()
+            .chain(&[PROJECT_EXTENSION])
+            .any(|known| word.eq_ignore_ascii_case(known));
+        if shared {
+            Some((line.get(..dot)?, after_dot.get(end..)?))
+        } else {
+            None
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,7 +174,8 @@ mod tests {
         std::fs::write(
             logs.path().join("mixerlink.2026-01-01.log"),
             "code K7QF-9M2X-TR4B\ninvite MXLK1-ABCDEF123\npeer 192.168.1.20:47820\n\
-             file C:\\Users\\Zorblax\\Music\\kick.wav\nhello Moonbeam\n",
+             file C:\\Users\\Zorblax\\Music\\kick.wav\nhello Moonbeam\n\
+             could not read My secret Song.FLP, \"loop 2.wav\" is gone\n",
         )
         .unwrap();
         let facts = Facts {
@@ -162,9 +203,13 @@ mod tests {
             "47820",
             "Zorblax",
             "Moonbeam",
+            "kick",
+            "Music",
+            "secret",
+            "loop",
         ] {
             assert!(!text.contains(secret), "{secret} leaked: {text}");
         }
-        assert!(text.contains("kick.wav") && text.contains("hidden"));
+        assert!(text.contains("file hidden") && text.contains("is gone"));
     }
 }
