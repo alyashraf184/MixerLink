@@ -14,6 +14,7 @@ publish = false
 unsafe_code = "forbid"
 unused_must_use = "deny"
 missing_debug_implementations = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(curve25519_dalek_backend, values("serial"))'] }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
@@ -39,7 +40,7 @@ mixerlink-store = { path = "crates/mixerlink-store" }
 mixerlink-app = { path = "crates/mixerlink-app" }
 
 # --- runtime ---
-tokio = { version = "1.55", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
+tokio = { version = "1.55", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net", "signal"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 bytes = "1.12"
 

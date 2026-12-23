@@ -69,6 +69,13 @@ try {
     $dist = Join-Path $RepoRoot 'dist'
     $stage = Join-Path $dist "stage\$name"
 
+    # These would replace the security settings in .cargo\config.toml without a word.
+    foreach ($variable in 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS') {
+        if ([Environment]::GetEnvironmentVariable($variable)) {
+            Stop-WithCode $ExitRefused "The environment variable $variable is set. Remove it: it would switch off security settings of the build."
+        }
+    }
+
     # Check the signing setup before the long build.
     $thumbprint = $env:MIXERLINK_SIGN_THUMBPRINT
     $timestampUrl = if ($env:MIXERLINK_TIMESTAMP_URL) { $env:MIXERLINK_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }

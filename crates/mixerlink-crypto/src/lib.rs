@@ -37,3 +37,13 @@ pub enum CryptoError {
     #[error("handshake message arrived out of order")]
     OutOfOrder,
 }
+
+#[cfg(test)]
+mod tests {
+    /// See `.cargo/config.toml` and `docs/ADR/0010`. An environment variable named
+    /// `RUSTFLAGS` would silently replace the settings of that file.
+    #[test]
+    fn the_plain_curve_code_is_selected() {
+        assert!(cfg!(curve25519_dalek_backend = "serial"));
+    }
+}

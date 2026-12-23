@@ -1,7 +1,9 @@
 # Control Flow Guard and a static C runtime: the .exe needs no extra runtime
 # DLLs next to it, so there is nothing for a DLL-planting attack to replace.
+# The last setting keeps the maths library of the room-code handshake on its plain code
+# path (docs/ADR/0010). A test in mixerlink-crypto fails when it is missing.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard=yes"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard=yes", "--cfg", "curve25519_dalek_backend=\"serial\""]
 
 [net]
 git-fetch-with-cli = false

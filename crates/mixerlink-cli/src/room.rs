@@ -1,7 +1,6 @@
 //! Hosting and joining. News are printed as they happen; typed commands replace buttons.
 //!
-//! Ctrl+C ends the program at once, and the others see a lost connection. `quit` (or the
-//! end of the input) says goodbye first.
+//! `quit`, Ctrl+C or the end of the input says goodbye first.
 
 use crate::screen::{ask, say};
 use crate::{GuestRole, Outcome};
@@ -110,6 +109,20 @@ fn read_keyboard(to: &SyncSender<Input>) {
     let _ = to.send(Input::End);
 }
 
+/// Ctrl+C leaves the room politely, like `quit`. Without this the others would only see a
+/// lost connection.
+fn watch_ctrl_c(to: SyncSender<Input>) {
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        let Ok(runtime) = runtime else { return };
+        if runtime.block_on(tokio::signal::ctrl_c()).is_ok() {
+            let _ = to.send(Input::End);
+        }
+    });
+}
+
 /// Enters a room, and returns when it is over.
 fn stay(engine: &Engine, enter: AppCommand) -> Result<Outcome> {
     let (inputs, queue) = sync_channel(64);
@@ -118,6 +131,7 @@ fn stay(engine: &Engine, enter: AppCommand) -> Result<Outcome> {
         // A full queue means that we are about to look anyway.
         let _ = wake.try_send(Input::Changed);
     }));
+    watch_ctrl_c(inputs.clone());
     engine.send(enter);
     wait_for_start(engine)?;
     std::thread::spawn(move || read_keyboard(&inputs));

@@ -60,7 +60,7 @@ rights than allowed).
 | 1 | Somebody on the same Wi-Fi listens in | I | TLS 1.3 only. There is no unencrypted mode and no switch to turn encryption off. | `mixerlink-crypto::tls`, `mixerlink-net::transport` | They can see that two computers talk, how much and when. If discovery is on, they also see the room name. |
 | 2 | Somebody sits in the middle and pretends to be the host ("man in the middle") | S, T, I | The proof of the room code is tied to the TLS session. In the middle there are two sessions, so the proofs do not match and the join fails. | `mixerlink-crypto::handshake` | Anyone who *has* the room code can pretend to be the host towards a new guest. After the first join, a guest accepts only the same host device when it reconnects. Send the code over a channel you trust. The `spake2` crate is not audited (see below). |
 | 3 | Somebody guesses the room code | S, E | 60 random bits. One guess per connection. After 5 wrong tries an address is locked out for 30 s, doubling up to 15 min. All strangers together get 5 tries per second. A failed try reveals nothing. The host must still click Approve. | `mixerlink-crypto::random`, `mixerlink-net::rate` | A leaked code or invite lets a stranger ask to join. Read the name and device before you approve. A remembered device is let in with the code alone, without a question. |
-| 4 | Somebody floods the host with connections | D | At most 10 unproven connections at once, 10 s to finish, and small 4 KiB messages before proof. | `mixerlink-net::config`, `mixerlink-net::rate` | A flood can keep new guests out and can fill the Wi-Fi itself. Typing in a wrong code on purpose can lock out others behind the same address. |
+| 4 | Somebody floods the host with connections | D | At most 3 unproven connections per address and 32 in total, 4 s for the first message, 10 s to finish, and small 4 KiB messages before proof. Connections that time out count as failed tries, and the host is told. | `mixerlink-net::config`, `mixerlink-net::rate` | A flood can keep new guests out and can fill the Wi-Fi itself. Typing in a wrong code on purpose can lock out others behind the same address. |
 | 5 | A peer sends broken or oversized messages | T, D | The length is checked before memory is reserved. Unknown, left-over or out-of-range data ends the connection. `unsafe` code is forbidden in our crates. | `mixerlink-proto::codec`, `limits`, `text`, `daw` | An unknown bug in our code or in a crate. Fuzzing lowers this risk but cannot remove it. |
 | 6 | A peer sends a file name such as `..\..\Startup\bad.exe` ("Zip Slip") | T, E | Only relative names, no `..`, no drive letters, no Windows device names, only project and audio file types. The final folder is checked on disk, links are refused, and nothing is overwritten. | `mixerlink-proto::path_rules`, `mixerlink-assets::sandbox`, `download` | Another program on your PC that swaps folders at the same moment. Such a program could write the files itself. |
 | 7 | A peer sends a storm of fader moves | D | Limits per peer (1 500 edits per second, bursts of 4 000). Extra messages are dropped; 10 s of it disconnects. Moves are thinned out before they reach FL Studio. | `mixerlink-net::rate`, `mixerlink-sync` | A Co-op peer can still move your controls quickly within the limits. Use Pause, then Undo, then Kick. |
@@ -99,3 +99,13 @@ TLS here uses X25519 keys, which a large quantum computer could break one day. S
 records the network traffic now could then read it. We accept this for a live music session:
 the alternative needs a second crypto library with a C and assembly toolchain. Room codes and
 device keys are not reusable secrets, so nothing recorded lets anybody join a later room.
+
+## Small gaps we know about
+
+* **An impostor host with the room code.** If they also know the room's id, they can learn a returning guest's display
+  name and device number before the guest notices and leaves. They get no edits and no files. Closing this gap needs
+  a new version of the network protocol.
+* **People behind one address** (for example two PCs behind the same router) share its limits and its lockout.
+* **Somebody who has the code** can knock again with a new device key after a Deny. Open a new room to get a new code.
+* **A removed person's controls** stay in the room's table, because deleting them only at the host would let the
+  others drift apart. MixerLink warns the host when the table is nearly full; a new room clears it.
