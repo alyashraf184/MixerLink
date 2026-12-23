@@ -4,7 +4,7 @@
 use crate::*;
 use mixerlink_proto::PeerId;
 use mixerlink_proto::bridge::Change;
-use mixerlink_proto::daw::{LockTarget, MixerParam, ParamKey, ParamValue};
+use mixerlink_proto::daw::{LockTarget, MixerParam, ParamKey, ParamValue, TransportParam};
 use mixerlink_proto::sync_msg::SyncOp;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -37,6 +37,8 @@ fn keys() -> Vec<ParamKey> {
         mixer(1, MixerParam::Pan),
         mixer(1, MixerParam::Mute),
         mixer(2, MixerParam::Volume),
+        mixer(1, MixerParam::Armed),
+        ParamKey::Transport(TransportParam::Recording),
     ]
 }
 
@@ -51,6 +53,7 @@ struct FakeDaw {
     /// Not visible to the script yet, like steps of a pattern nobody opened. Writes to
     /// these are lost without a word.
     hidden: BTreeSet<ParamKey>,
+    allow_recording: bool,
     look_every: u64,
 }
 
@@ -71,6 +74,10 @@ impl FakeDaw {
             if let Some((_, c)) = self.incoming.pop_front()
                 && !self.hidden.contains(&c.key)
             {
+                assert!(
+                    self.allow_recording || !c.key.enables_recording(&c.value),
+                    "somebody else started a recording"
+                );
                 self.set(c.key, c.value);
             }
         }
@@ -131,6 +138,7 @@ impl World {
                     incoming: VecDeque::new(),
                     outgoing: VecDeque::new(),
                     hidden: BTreeSet::new(),
+                    allow_recording: false,
                     look_every: 5 + 5 * rng.below(6),
                 };
                 for key in keys() {
@@ -205,6 +213,7 @@ impl World {
     fn restart(&mut self, i: usize) {
         let p = &mut self.peers[i];
         p.engine = SyncEngine::new(config(i));
+        p.engine.set_allow_recording(p.daw.allow_recording);
         let state = p.daw.reported.iter().map(|(k, v)| Change {
             key: *k,
             guard: 1,
@@ -346,6 +355,10 @@ impl World {
         for (i, p) in self.peers.iter().enumerate() {
             assert_eq!(state(p), room, "seed {seed}: peer {i} disagrees");
             for (key, want) in &room {
+                let armed = matches!(key, ParamKey::Mixer { .. });
+                if key.enables_recording(want) && !(armed && p.daw.allow_recording) {
+                    continue; // Held back on purpose.
+                }
                 let ok = match (want, &p.daw.values[key]) {
                     (ParamValue::Float(a), ParamValue::Float(b)) => (a - b).abs() <= tolerance,
                     (a, b) => a == b,
@@ -418,6 +431,10 @@ fn random_pauses_locks_and_restarts_still_converge() {
     for seed in 400..440 {
         let mut w = World::new(4, seed, &[0.001, 1.0 / 128.0]);
         let lock = LockTarget::MixerTrack(1);
+        for p in w.peers.iter_mut().skip(seed as usize % 4) {
+            p.daw.allow_recording = true;
+            p.engine.set_allow_recording(true);
+        }
         for _ in 0..8 {
             w.everybody_moves(150, false);
             let i = w.rng.below(4) as usize;

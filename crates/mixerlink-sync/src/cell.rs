@@ -70,6 +70,9 @@ pub(crate) struct Cell {
     pub mine: Option<Register>,
     /// What we believe the local FL Studio shows.
     pub daw: Option<ParamValue>,
+    /// The guest who added this entry to the host's table, until our own FL Studio shows
+    /// that the control exists. Counts towards that guest's share.
+    pub charged_to: Option<PeerId>,
     pub last_sent: Option<u64>,
     /// Number of the last edit the local user made here; lets undo skip newer local work.
     pub local_touch: u64,

@@ -34,6 +34,18 @@
 //! never sent. A live edit that was meant for such a control is written now; a value that
 //! only came from somebody's project never overwrites the local one.
 //!
+//! **Recording.** Somebody else's Record on or record arm is not written unless the user
+//! allows it ([`SyncEngine::set_allow_recording`]); switching them off always is. Even when
+//! allowed, Record starts only from an edit that arrives right now, never as a catch-up
+//! after a lock, pause, snapshot, undo or repeated write.
+//!
+//! **Fingerprints.** Edits of channels, steps and plugins must carry a guard. 0 would switch
+//! off the "right plugin?" check, so such edits are refused, and never sent by us.
+//!
+//! **Full table.** On the host, each guest may add [`MAX_KEYS_PER_PEER`] entries. Only the
+//! host counts: it is the relay, and guests counting for themselves could refuse different
+//! edits and drift apart.
+//!
 //! **Not allowed to send.** Local edits stay local: this FL Studio then differs from the
 //! room ([`SyncEngine::diverged`]) until somebody edits that control, or the app calls
 //! `resolve_snapshot(true)` to take over the room's values. They are not sent later.
@@ -52,7 +64,9 @@ mod engine_tests;
 mod sim_tests;
 
 pub use clock::{HOST_MAX_FUTURE_MS, HybridClock, MAX_PULL_MS};
-pub use engine::{MAX_KEYS, SyncAction, SyncConfig, SyncEngine, SyncStats, split_ops};
+pub use engine::{
+    MAX_KEYS, MAX_KEYS_PER_PEER, SyncAction, SyncConfig, SyncEngine, SyncStats, split_ops,
+};
 
 use mixerlink_proto::PeerId;
 use mixerlink_proto::daw::{ParamKey, ParamValue};

@@ -316,6 +316,29 @@ impl ParamKey {
         }
     }
 
+    /// Belongs to a channel or plugin, so its edits carry a `guard`: the fingerprint of
+    /// what sits there. The FL script always fills it in; 0 would switch the check off.
+    #[must_use]
+    pub const fn has_guard(&self) -> bool {
+        matches!(
+            self,
+            Self::Channel { .. } | Self::Step { .. } | Self::Plugin { .. }
+        )
+    }
+
+    /// Whether this value could make FL Studio record sound: Record on, or a track armed.
+    #[must_use]
+    pub const fn enables_recording(&self, value: &ParamValue) -> bool {
+        matches!(
+            self,
+            Self::Transport(TransportParam::Recording)
+                | Self::Mixer {
+                    param: MixerParam::Armed,
+                    ..
+                }
+        ) && matches!(value, ParamValue::Bool(true))
+    }
+
     /// Smallest change worth sending; hides rounding noise from FL Studio.
     #[must_use]
     pub const fn epsilon(&self) -> f32 {

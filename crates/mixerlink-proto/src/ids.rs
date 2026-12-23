@@ -63,3 +63,29 @@ byte_id!(
     ContentHash,
     32
 );
+
+impl DeviceId {
+    /// 20 hex characters in groups of four, for two people to compare. Eight would be too
+    /// few: somebody could search for a key that shows the same number.
+    #[must_use]
+    pub fn code(&self) -> String {
+        let hex: Vec<char> = self.to_hex().chars().take(20).collect();
+        let groups: Vec<String> = hex.chunks(4).map(|group| group.iter().collect()).collect();
+        groups.join("-")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_codes_are_long_enough_to_compare() {
+        let mut bytes = [0xAB; 32];
+        bytes[0] = 0x01;
+        let code = DeviceId(bytes).code();
+        assert_eq!(code, "01ab-abab-abab-abab-abab");
+        bytes[9] = 0x02;
+        assert_ne!(DeviceId(bytes).code(), code);
+    }
+}

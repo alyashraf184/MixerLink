@@ -358,18 +358,81 @@ fn host_refuses_absurd_stamps_and_does_not_relay_them() {
     assert_eq!(e.snapshot()[0].value, ParamValue::Bool(false));
 }
 
+/// Lets `peer` add controls number `from..to` and returns how many were accepted.
+fn fill(e: &mut SyncEngine, peer: PeerId, from: usize, to: usize) -> usize {
+    let mut accepted = 0;
+    for start in (from..to).step_by(1_000) {
+        let ops = (start..to.min(start + 1_000))
+            .map(|n| op(peer, n as u64 + 1, T, step(n), ParamValue::Bool(true)))
+            .collect();
+        accepted += e.remote_ops(ops, T).len();
+    }
+    accepted
+}
+
 #[test]
 fn table_size_is_bounded() {
     let mut e = engine_with(true);
     let mut accepted = 0;
-    for start in (0..MAX_KEYS + 1_000).step_by(1_000) {
-        let ops = (start..start + 1_000)
-            .map(|n| op(EVE, n as u64 + 1, T, step(n), ParamValue::Bool(true)))
-            .collect();
-        accepted += e.remote_ops(ops, T).len();
+    for i in 0..9 {
+        let from = i * MAX_KEYS_PER_PEER;
+        let peer = PeerId([10 + i as u8; 16]);
+        assert_eq!(e.is_nearly_full(), accepted >= MAX_KEYS / 10 * 9);
+        accepted += fill(&mut e, peer, from, from + MAX_KEYS_PER_PEER);
     }
     assert_eq!(accepted, MAX_KEYS);
-    assert_eq!(e.stats().full, 1_000);
+    assert_eq!(e.stats().full, MAX_KEYS_PER_PEER as u64);
+}
+
+#[test]
+fn one_guest_cannot_fill_the_table() {
+    let mut e = engine_with(true);
+    e.load_baseline(vec![ch(VOL, f(0.5))]);
+    assert_eq!(
+        fill(&mut e, EVE, 0, MAX_KEYS_PER_PEER + 3_000),
+        MAX_KEYS_PER_PEER
+    );
+    assert_eq!(e.stats().over_share, 3_000);
+    let far = step(MAX_KEYS);
+    let on = ParamValue::Bool(true);
+    let again = op(EVE, 900_000, T + 1, step(0), ParamValue::Bool(false));
+    let known = op(EVE, 900_001, T + 1, VOL, f(0.6));
+    assert_eq!(
+        e.remote_ops(vec![again, known], T).len(),
+        2,
+        "existing ones"
+    );
+    assert_eq!(
+        e.remote_ops(vec![op(BOB, 1, T, far, on.clone())], T).len(),
+        1
+    );
+
+    // A control our own project really has does not count.
+    let next = step(MAX_KEYS + 1);
+    e.learned(vec![ch(step(5), on.clone())], T);
+    assert_eq!(
+        e.remote_ops(vec![op(EVE, 900_002, T, next, on)], T).len(),
+        1
+    );
+}
+
+#[test]
+fn a_guest_relays_on_the_hosts_count() {
+    // Otherwise a guest could refuse what the host has accepted for everybody.
+    let mut e = engine();
+    let all = MAX_KEYS_PER_PEER + 1_000;
+    assert_eq!(fill(&mut e, EVE, 0, all), all);
+}
+
+#[test]
+fn forgetting_a_guest_resets_the_share_but_keeps_the_room_state() {
+    let mut e = engine_with(true);
+    fill(&mut e, EVE, 0, MAX_KEYS_PER_PEER);
+    let before = e.snapshot();
+    e.forget_origin(EVE);
+    assert_eq!(e.snapshot(), before, "the others still have these values");
+    let from = MAX_KEYS_PER_PEER;
+    assert_eq!(fill(&mut e, EVE, from, from + 10), 10);
 }
 
 #[test]
@@ -385,6 +448,20 @@ fn lock_holds_back_and_unlock_catches_up() {
     assert_eq!(out.records[0].outcome, EditOutcome::Locked);
     e.set_lock(LockTarget::MixerTrack(1), false);
     assert_eq!(values(&poll(&mut e, T + 9_000).written), [f(0.9)]);
+}
+
+#[test]
+fn a_lock_right_after_an_unconfirmed_write_is_made_good_later() {
+    let lock = LockTarget::MixerTrack(1);
+    let mut e = engine();
+    e.remote_ops(vec![op(BOB, 1, T, MUTE, ParamValue::Bool(true))], T);
+    poll(&mut e, T);
+    // The user flips it back before the script looks, then locks the track.
+    e.set_lock(lock, true);
+    assert!(drain(&mut e, T + 1).0.written.is_empty());
+    e.set_lock(lock, false);
+    let written = poll(&mut e, T + 5_000).written;
+    assert_eq!(values(&written), [ParamValue::Bool(true)]);
 }
 
 #[test]
@@ -748,6 +825,20 @@ fn a_write_nobody_confirms_is_repeated_once() {
 }
 
 #[test]
+fn a_waiting_repeat_is_not_lost_to_an_equal_edit() {
+    let on = ParamValue::Bool(true);
+    let mut e = engine();
+    e.remote_ops(vec![op(BOB, 1, T, MUTE, on.clone())], T);
+    poll(&mut e, T);
+    // Never confirmed. The repeat becomes due during a pause, then an equal edit arrives.
+    e.set_paused(true, T + 10);
+    drain(&mut e, T + 10);
+    e.remote_ops(vec![op(EVE, 1, T + 900, MUTE, on.clone())], T + 900);
+    e.set_paused(false, T + 1_000);
+    assert_eq!(values(&poll(&mut e, T + 1_000).written), [on]);
+}
+
+#[test]
 fn a_private_undo_is_not_overwritten_by_settling() {
     let mut e = engine();
     e.snapshot_begin();
@@ -839,11 +930,20 @@ fn a_live_edit_lands_when_the_control_appears() {
 
 #[test]
 fn a_live_edit_for_something_else_at_that_place_is_not_written() {
-    let mut e = engine();
-    e.remote_ops(vec![op(BOB, 1, T, LATE, f(0.8))], T);
-    drain(&mut e, T);
-    e.learned(late(0.3, 1234), T + 9_000);
-    assert!(drain(&mut e, T + 9_000).0.written.is_empty());
+    let key = guarded_keys()[0].0;
+    for (guard, written) in [(1234, false), (9, true)] {
+        let mut e = engine();
+        e.remote_ops(vec![op(BOB, 1, T, key, f(0.8))], T);
+        drain(&mut e, T);
+        let state = Change {
+            key,
+            guard,
+            value: f(0.3),
+        };
+        e.learned(vec![state], T + 9_000);
+        let out = drain(&mut e, T + 9_000).0;
+        assert_eq!(!out.written.is_empty(), written);
+    }
 }
 
 #[test]
@@ -910,5 +1010,220 @@ fn learned_state_respects_pause_locks_and_dry_run() {
         );
         set(&mut e, false);
         assert_eq!(values(&poll(&mut e, now).written), [f(0.8)], "{obstacle}");
+    }
+}
+
+// ---- fingerprints -------------------------------------------------------------------
+
+fn guarded_keys() -> [(ParamKey, ParamValue); 4] {
+    let plugin = |host| ParamKey::Plugin { host, param: 0 };
+    let volume = ParamKey::Channel {
+        channel: 1,
+        param: ChannelParam::Volume,
+    };
+    [
+        (volume, f(0.9)),
+        (step(1), ParamValue::Bool(true)),
+        (plugin(PluginHost::Channel(1)), f(0.9)),
+        (plugin(PluginHost::MixerSlot { track: 1, slot: 0 }), f(0.9)),
+    ]
+}
+
+#[test]
+fn edits_without_a_fingerprint_are_refused() {
+    for is_host in [false, true] {
+        for (key, value) in guarded_keys() {
+            let mut e = engine_with(is_host);
+            let bad = SyncOp {
+                guard: 0,
+                ..op(EVE, 1, T, key, value.clone())
+            };
+            assert!(e.remote_ops(vec![bad.clone()], T).is_empty(), "{key:?}");
+            assert!(poll(&mut e, T).written.is_empty());
+            e.snapshot_begin();
+            e.snapshot_chunk(vec![bad], T);
+            assert!(e.snapshot().is_empty(), "{key:?}");
+            assert_eq!(e.stats().no_guard, 2);
+        }
+        // Mixer controls have no fingerprint.
+        let plain = SyncOp {
+            guard: 0,
+            ..op(EVE, 1, T, VOL, f(0.9))
+        };
+        assert_eq!(engine_with(is_host).remote_ops(vec![plain], T).len(), 1);
+    }
+}
+
+#[test]
+fn we_never_offer_what_others_would_refuse() {
+    for (key, value) in guarded_keys() {
+        let bare = |value| Change {
+            key,
+            guard: 0,
+            value,
+        };
+        let mut e = engine_with(true);
+        let off = if key.is_continuous() {
+            f(0.1)
+        } else {
+            ParamValue::Bool(false)
+        };
+        e.load_baseline(vec![bare(off.clone())]);
+        e.learned(vec![bare(off)], T);
+        e.local_changes(vec![bare(value)], T);
+        assert!(drain(&mut e, T).0.sent.is_empty());
+        assert!(e.snapshot().is_empty());
+    }
+}
+
+// ---- recording ----------------------------------------------------------------------
+
+const RECORD: ParamKey = ParamKey::Transport(TransportParam::Recording);
+const ARM: ParamKey = ParamKey::Mixer {
+    track: 1,
+    param: MixerParam::Armed,
+};
+const ON: ParamValue = ParamValue::Bool(true);
+const OFF: ParamValue = ParamValue::Bool(false);
+
+fn recorder(record: ParamValue) -> SyncEngine {
+    let mut e = engine_with(false);
+    e.load_baseline(vec![ch(RECORD, record.clone()), ch(ARM, record)]);
+    e
+}
+
+#[test]
+fn others_cannot_start_a_recording_by_default() {
+    for key in [RECORD, ARM] {
+        let mut e = recorder(OFF);
+        assert_eq!(e.remote_ops(vec![op(BOB, 1, T, key, ON)], T).len(), 1);
+        let (out, _) = drain(&mut e, T);
+        assert!(out.written.is_empty(), "{key:?}");
+        assert_eq!(out.records[0].outcome, EditOutcome::Locked);
+        assert_eq!(out.records[0].peer, Some(BOB));
+        assert_eq!(e.snapshot()[0].value, ON, "the room still agrees");
+    }
+}
+
+#[test]
+fn others_can_always_stop_a_recording() {
+    for key in [RECORD, ARM] {
+        let mut e = recorder(ON);
+        e.remote_ops(vec![op(BOB, 1, T, key, OFF)], T);
+        assert_eq!(values(&poll(&mut e, T).written), [OFF]);
+        assert!(!e.undo_last_remote_batch(T + 1), "undo must not restart it");
+        let (out, _) = drain(&mut e, T + 1);
+        assert!(out.sent.is_empty());
+        assert!(out.written.iter().all(|c| c.value == OFF));
+    }
+}
+
+#[test]
+fn stop_is_written_even_if_we_believe_it_is_already_off() {
+    // Once at once, while echoes may still arrive, and once long after.
+    for (key, off_at) in [
+        (RECORD, T + 150),
+        (ARM, T + 150),
+        (RECORD, T + 5_000),
+        (ARM, T + 5_000),
+    ] {
+        let mut e = recorder(ON);
+        e.remote_ops(vec![op(BOB, 1, T, key, OFF)], T);
+        poll(&mut e, T);
+        // The user switched it on again before the script looked, so nothing was reported.
+        // Then somebody else switches it on (held back) and off.
+        e.remote_ops(vec![op(BOB, 2, T + 100, key, ON)], T + 100);
+        assert!(poll(&mut e, T + 100).written.is_empty());
+        if off_at > T + 1_000 {
+            assert!(drain(&mut e, T + 100).0.written.is_empty());
+        }
+        e.remote_ops(vec![op(BOB, 3, off_at, key, OFF)], off_at);
+        assert_eq!(values(&poll(&mut e, off_at).written), [OFF], "{key:?}");
+    }
+}
+
+#[test]
+fn allowed_recording_starts_at_once_and_only_once() {
+    for confirmed in [true, false] {
+        let mut e = recorder(OFF);
+        e.set_allow_recording(true);
+        e.remote_ops(vec![op(BOB, 1, T, RECORD, ON)], T);
+        assert_eq!(values(&poll(&mut e, T).written), [ON]);
+        if confirmed {
+            e.local_changes(vec![ch(RECORD, ON)], T + 10);
+        }
+        assert!(drain(&mut e, T + 10).0.written.is_empty(), "no repeat");
+        e.remote_ops(vec![op(BOB, 2, T + 9_000, RECORD, OFF)], T + 9_000);
+        assert_eq!(values(&poll(&mut e, T + 9_000).written), [OFF]);
+    }
+}
+
+#[test]
+fn allowing_later_arms_tracks_but_does_not_start_record() {
+    let mut e = recorder(OFF);
+    e.remote_ops(vec![op(BOB, 1, T, RECORD, ON), op(BOB, 2, T, ARM, ON)], T);
+    drain(&mut e, T);
+    e.set_allow_recording(true);
+    let (out, _) = drain(&mut e, T + 9_000);
+    assert!(!out.written.is_empty());
+    assert!(out.written.iter().all(|c| c.key == ARM));
+}
+
+#[test]
+fn record_never_starts_as_a_catch_up() {
+    let group = LockTarget::Group(ParamGroup::Transport);
+    for obstacle in 0..4 {
+        let mut e = recorder(OFF);
+        e.set_allow_recording(true);
+        let set = |e: &mut SyncEngine, on: bool| match obstacle {
+            0 => e.set_paused(on, T),
+            1 => e.set_lock(group, on),
+            2 => e.set_dry_run(on),
+            _ => e.set_groups(if on {
+                BTreeSet::new()
+            } else {
+                BTreeSet::from(ParamGroup::ALL)
+            }),
+        };
+        set(&mut e, true);
+        e.remote_ops(vec![op(BOB, 1, T, RECORD, ON)], T);
+        drain(&mut e, T);
+        set(&mut e, false);
+        assert!(drain(&mut e, T).0.written.is_empty(), "{obstacle}");
+    }
+    // Pausing right after it arrived, before it was written.
+    let mut e = recorder(OFF);
+    e.set_allow_recording(true);
+    e.remote_ops(vec![op(BOB, 1, T, RECORD, ON)], T);
+    e.set_paused(true, T);
+    e.set_paused(false, T + 60_000);
+    assert!(drain(&mut e, T + 60_000).0.written.is_empty());
+}
+
+#[test]
+fn snapshots_and_learned_state_do_not_start_a_recording() {
+    for allow in [false, true] {
+        let mut e = recorder(OFF);
+        e.set_allow_recording(allow);
+        e.snapshot_begin();
+        e.snapshot_chunk(vec![op(BOB, 1, T, RECORD, ON), op(BOB, 2, T, ARM, ON)], T);
+        assert_eq!(
+            e.snapshot_end(T),
+            usize::from(allow),
+            "only the arming counts"
+        );
+        e.resolve_snapshot(true, T);
+        let written = drain(&mut e, T).0.written;
+        assert_eq!(!written.is_empty(), allow);
+        assert!(written.iter().all(|c| c.key == ARM));
+
+        let mut e = engine();
+        e.set_allow_recording(allow);
+        e.remote_ops(vec![op(BOB, 1, T, RECORD, ON), op(BOB, 2, T, ARM, ON)], T);
+        drain(&mut e, T);
+        e.learned(vec![ch(RECORD, OFF), ch(ARM, OFF)], T + 9_000);
+        let written = drain(&mut e, T + 9_000).0.written;
+        assert_eq!(!written.is_empty(), allow);
+        assert!(written.iter().all(|c| c.key == ARM));
     }
 }
