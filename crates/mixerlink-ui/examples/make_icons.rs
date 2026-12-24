@@ -1,122 +1,234 @@
-//! Turns `assets/logo-source.png` into the files the program uses.
+//! Draws the MixerLink logo and writes the files the program and the README use.
+//! The logo is two linked rings, and each ring is also a mixer knob with a pointer.
 //! Run it again only when the logo changes:
 //!
 //! `cargo run -p mixerlink-ui --example make_icons`
 #![allow(clippy::print_stdout)]
 
-use anyhow::{Context, Result, ensure};
-use image::imageops::{FilterType, crop_imm, overlay, resize};
-use image::{ImageFormat, Rgba, Rgba32FImage, RgbaImage};
+use anyhow::{Context, Result};
+use image::{ImageFormat, Rgba, RgbaImage};
+use std::f32::consts::FRAC_1_SQRT_2;
 use std::io::Cursor;
 use std::path::Path;
 
-const RED: [f32; 3] = [0.8, 0.0, 0.0];
-/// The black notes become this light grey, so they show up on a dark window.
-const LIGHT: [f32; 3] = [0.949, 0.953, 0.961];
-/// Dark tile behind the logo in the .exe icon, so it also works on a light taskbar.
-const TILE: [f32; 3] = [0.075, 0.078, 0.09];
-/// How dark the "black" of the source file is (26 of 255).
-const SOURCE_BLACK: f32 = 26.0;
-const ICO_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
+/// All measures below are on a square board with this side.
+const BOARD: f32 = 256.0;
+const CENTRE: f32 = BOARD / 2.0;
+const CORNER: f32 = 56.0;
+
+type Colour = [u8; 3];
+const TILE: Colour = [0xD4, 0x2B, 0x26];
+const LOWER: Colour = [0xFF, 0xB9, 0xB2];
+const UPPER: Colour = [0xFF, 0xFF, 0xFF];
+
+/// Every pixel is the average of this many points in each direction, for smooth edges.
+const POINTS: u32 = 16;
+const ICO_SIZES: [u32; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256];
+
+struct Design {
+    /// From the middle of a ring to the middle of its line.
+    radius: f32,
+    line: f32,
+    /// Distance between the middles of the two rings.
+    apart: f32,
+    /// Empty space beside a ring where it passes over the other one.
+    gap: f32,
+    pointer: Option<Pointer>,
+}
+
+/// The mark on a knob. It points to the upper left, away from the other ring.
+struct Pointer {
+    start: f32,
+    end: f32,
+    width: f32,
+}
+
+const FULL: Design = Design {
+    radius: 54.0,
+    line: 18.0,
+    apart: 80.0,
+    gap: 7.0,
+    pointer: Some(Pointer {
+        start: 12.0,
+        end: 27.0,
+        width: 16.0,
+    }),
+};
+/// Thicker, for the taskbar and the top bar.
+const BOLD: Design = Design {
+    radius: 62.0,
+    line: 22.0,
+    apart: 92.0,
+    gap: 9.0,
+    pointer: Some(Pointer {
+        start: 14.0,
+        end: 26.0,
+        width: 18.0,
+    }),
+};
+/// At these sizes a pointer is only a smudge, so it is left out.
+const TINY: Design = Design {
+    radius: 60.0,
+    line: 26.0,
+    apart: 100.0,
+    gap: 12.0,
+    pointer: None,
+};
 
 fn main() -> Result<()> {
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-    let source = image::open(assets.join("logo-source.png"))
-        .context("cannot read the logo")?
-        .to_rgba8();
-    let logo = cut_out(&source)?;
-
-    save_png(&shrink(&logo, 256), &assets.join("logo-dark.png"))?;
-    save_png(&tile(&logo, 256), &assets.join("icon-256.png"))?;
-    let images: Vec<RgbaImage> = ICO_SIZES.iter().map(|s| tile(&logo, *s)).collect();
-    std::fs::write(assets.join("mixerlink.ico"), ico(&images)?)?;
-    println!("Wrote logo-dark.png, icon-256.png and mixerlink.ico");
+    write(&assets.join("logo.svg"), svg(&FULL).as_bytes())?;
+    // Windows and the top bar shrink this one, so it is the thicker design.
+    write(&assets.join("icon-256.png"), &png(&draw(&BOLD, 256))?)?;
+    let images: Vec<RgbaImage> = ICO_SIZES
+        .iter()
+        .map(|size| draw(design_for(*size), *size))
+        .collect();
+    write(&assets.join("mixerlink.ico"), &ico(&images)?)?;
+    println!("Wrote logo.svg, icon-256.png and mixerlink.ico");
     Ok(())
 }
 
-/// Removes the white background and returns a square with premultiplied colours
-/// (colour times opacity), which is what makes shrinking come out without halos.
-fn cut_out(source: &RgbaImage) -> Result<Rgba32FImage> {
-    let mut out = Rgba32FImage::new(source.width(), source.height());
-    let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
-    for (x, y, pixel) in source.enumerate_pixels() {
-        let [r, g, _, _] = pixel.0.map(f32::from);
-        // Red ink has no green in it, so the missing green tells how much ink there is.
-        let is_red = r - g > 0.4 * (255.0 - g);
-        let (ink, colour) = if is_red {
-            ((255.0 - g) / 255.0, RED)
-        } else {
-            ((255.0 - g) / (255.0 - SOURCE_BLACK), LIGHT)
-        };
-        let alpha = if ink < 0.03 { 0.0 } else { ink.min(1.0) };
-        if alpha > 0.0 {
-            left = left.min(x);
-            top = top.min(y);
-            right = right.max(x);
-            bottom = bottom.max(y);
+fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+    std::fs::write(path, bytes).with_context(|| format!("cannot write {}", path.display()))
+}
+
+const fn design_for(size: u32) -> &'static Design {
+    match size {
+        0..=24 => &TINY,
+        25..=48 => &BOLD,
+        _ => &FULL,
+    }
+}
+
+impl Design {
+    /// Middle of the lower left and of the upper right ring.
+    fn middles(&self) -> [(f32, f32); 2] {
+        let shift = self.apart * FRAC_1_SQRT_2 / 2.0;
+        [
+            (CENTRE - shift, CENTRE + shift),
+            (CENTRE + shift, CENTRE - shift),
+        ]
+    }
+
+    /// Colour of one point, or nothing outside the rounded tile.
+    fn colour_at(&self, x: f32, y: f32) -> Option<Colour> {
+        let straight = CENTRE - CORNER;
+        let right = ((x - CENTRE).abs() - straight).max(0.0);
+        let down = ((y - CENTRE).abs() - straight).max(0.0);
+        if right.hypot(down) > CORNER {
+            return None;
         }
-        let [r, g, b] = colour.map(|c| c * alpha);
-        out.put_pixel(x, y, Rgba([r, g, b, alpha]));
+        let [lower, upper] = self.middles();
+        // The rings cross twice. The upper one is in front at the first crossing
+        // and behind at the second, which is what makes them look linked.
+        let upper_in_front = x + y < BOARD;
+        let colour = if self.on_pointer(lower, x, y) {
+            LOWER
+        } else if self.on_pointer(upper, x, y) {
+            UPPER
+        } else if self.on_ring(lower, x, y, 0.0)
+            && !(upper_in_front && self.on_ring(upper, x, y, self.gap))
+        {
+            LOWER
+        } else if self.on_ring(upper, x, y, 0.0)
+            && (upper_in_front || !self.on_ring(lower, x, y, self.gap))
+        {
+            UPPER
+        } else {
+            TILE
+        };
+        Some(colour)
     }
-    ensure!(left < right && top < bottom, "the logo is empty");
-    let (w, h) = (right - left + 1, bottom - top + 1);
-    let side = w.max(h);
-    let mut square = Rgba32FImage::new(side, side);
-    let cropped = crop_imm(&out, left, top, w, h).to_image();
-    overlay_at(&mut square, &cropped, (side - w) / 2, (side - h) / 2);
-    Ok(square)
+
+    fn on_ring(&self, middle: (f32, f32), x: f32, y: f32, margin: f32) -> bool {
+        let from_middle = (x - middle.0).hypot(y - middle.1);
+        (from_middle - self.radius).abs() <= self.line / 2.0 + margin
+    }
+
+    fn on_pointer(&self, middle: (f32, f32), x: f32, y: f32) -> bool {
+        self.pointer.as_ref().is_some_and(|p| {
+            // Turn the board so that the pointer lies flat, then measure from its middle line.
+            let (left, up) = (middle.0 - x, middle.1 - y);
+            let along = (left + up) * FRAC_1_SQRT_2;
+            let across = (left - up) * FRAC_1_SQRT_2;
+            (along - along.clamp(p.start, p.end)).hypot(across) <= p.width / 2.0
+        })
+    }
 }
 
-fn overlay_at(canvas: &mut Rgba32FImage, top: &Rgba32FImage, x: u32, y: u32) {
-    for (px, py, pixel) in top.enumerate_pixels() {
-        canvas.put_pixel(px + x, py + y, *pixel);
-    }
-}
-
-fn shrink(logo: &Rgba32FImage, size: u32) -> RgbaImage {
-    let small = resize(logo, size, size, FilterType::Lanczos3);
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+fn draw(design: &Design, size: u32) -> RgbaImage {
+    let step = BOARD / (size * POINTS) as f32;
+    let place = |pixel: u32, point: u32| ((pixel * POINTS + point) as f32 + 0.5) * step;
     RgbaImage::from_fn(size, size, |x, y| {
-        let [r, g, b, a] = small.get_pixel(x, y).0;
-        let a = a.clamp(0.0, 1.0);
-        let plain = |c: f32| if a > 0.0 { c / a } else { 0.0 };
-        Rgba([plain(r), plain(g), plain(b), a].map(to_byte))
+        let (mut sum, mut hits) = ([0u32; 3], 0u32);
+        for point in 0..POINTS * POINTS {
+            let (px, py) = (place(x, point % POINTS), place(y, point / POINTS));
+            if let Some(colour) = design.colour_at(px, py) {
+                hits += 1;
+                for (total, part) in sum.iter_mut().zip(colour) {
+                    *total += u32::from(part);
+                }
+            }
+        }
+        let [r, g, b] = sum.map(|total| (total as f32 / hits.max(1) as f32).round() as u8);
+        let alpha = hits as f32 / (POINTS * POINTS) as f32;
+        Rgba([r, g, b, (alpha * 255.0).round() as u8])
     })
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn to_byte(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
-/// The logo on a dark rounded square.
-fn tile(logo: &Rgba32FImage, size: u32) -> RgbaImage {
-    #[allow(clippy::cast_precision_loss)]
-    let side = size as f32;
-    let radius = side * 0.2;
-    let mut canvas = RgbaImage::from_fn(size, size, |x, y| {
-        #[allow(clippy::cast_precision_loss)]
-        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-        let dx = (radius - px).max(px - (side - radius)).max(0.0);
-        let dy = (radius - py).max(py - (side - radius)).max(0.0);
-        let alpha = (radius - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
-        let [r, g, b] = TILE;
-        Rgba([r, g, b, alpha].map(to_byte))
-    });
-    // Small icons get less empty border, otherwise the notes become too thin to see.
-    let border = if size <= 32 { size / 16 } else { size / 8 };
-    let art = shrink(logo, size - 2 * border);
-    overlay(&mut canvas, &art, i64::from(border), i64::from(border));
-    canvas
+/// The same picture as shapes instead of pixels, so it stays sharp at every size.
+fn svg(design: &Design) -> String {
+    let hex = |[r, g, b]: Colour| format!("#{r:02X}{g:02X}{b:02X}");
+    let ring = |(x, y): (f32, f32), colour: &str, width: f32, extra: &str| {
+        let r = design.radius;
+        format!(
+            r#"<circle cx="{x:.2}" cy="{y:.2}" r="{r}" fill="none" stroke="{colour}" stroke-width="{width}"{extra}/>"#
+        )
+    };
+    let pointer = |(x, y): (f32, f32), colour: &str| {
+        design.pointer.as_ref().map_or_else(String::new, |p| {
+            let [a, b] = [p.start, p.end].map(|v| v * FRAC_1_SQRT_2);
+            let (x1, y1, x2, y2, width) = (x - a, y - a, x - b, y - b, p.width);
+            format!(
+                r#"<path d="M{x1:.2} {y1:.2}L{x2:.2} {y2:.2}" stroke="{colour}" stroke-width="{width}" stroke-linecap="round"/>"#
+            )
+        })
+    };
+    // Hides a ring beside the other one, but only in the half where it passes behind.
+    let mask = |name: &str, half: &str, front: (f32, f32)| {
+        let cut = ring(front, "#000", 2.0f32.mul_add(design.gap, design.line), "");
+        format!(
+            r##"<clipPath id="{name}-half"><path d="{half}"/></clipPath><mask id="{name}" maskUnits="userSpaceOnUse" x="0" y="0" width="{BOARD}" height="{BOARD}"><path d="M0 0H{BOARD}V{BOARD}H0Z" fill="#fff"/><g clip-path="url(#{name}-half)">{cut}</g></mask>"##
+        )
+    };
+    let [lower, upper] = design.middles();
+    let (tile, pink, white) = (hex(TILE), hex(LOWER), hex(UPPER));
+    [
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {BOARD} {BOARD}" role="img" aria-label="MixerLink logo">"#
+        ),
+        mask("lower", &format!("M0 0H{BOARD}L0 {BOARD}Z"), upper),
+        mask("upper", &format!("M{BOARD} 0V{BOARD}H0Z"), lower),
+        format!(r#"<rect width="{BOARD}" height="{BOARD}" rx="{CORNER}" fill="{tile}"/>"#),
+        ring(lower, &pink, design.line, r#" mask="url(#lower)""#),
+        ring(upper, &white, design.line, r#" mask="url(#upper)""#),
+        pointer(lower, &pink),
+        pointer(upper, &white),
+        "</svg>\n".to_owned(),
+    ]
+    .join("\n")
 }
 
 fn png(image: &RgbaImage) -> Result<Vec<u8>> {
     let mut bytes = Cursor::new(Vec::new());
     image.write_to(&mut bytes, ImageFormat::Png)?;
     Ok(bytes.into_inner())
-}
-
-fn save_png(image: &RgbaImage, path: &Path) -> Result<()> {
-    std::fs::write(path, png(image)?).with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// Windows icon file: a small directory followed by one picture per size.

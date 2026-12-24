@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="MixerLink logo">
+<clipPath id="lower-half"><path d="M0 0H256L0 256Z"/></clipPath><mask id="lower" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><path d="M0 0H256V256H0Z" fill="#fff"/><g clip-path="url(#lower-half)"><circle cx="156.28" cy="99.72" r="54" fill="none" stroke="#000" stroke-width="32"/></g></mask>
+<clipPath id="upper-half"><path d="M256 0V256H0Z"/></clipPath><mask id="upper" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><path d="M0 0H256V256H0Z" fill="#fff"/><g clip-path="url(#upper-half)"><circle cx="99.72" cy="156.28" r="54" fill="none" stroke="#000" stroke-width="32"/></g></mask>
+<rect width="256" height="256" rx="56" fill="#D42B26"/>
+<circle cx="99.72" cy="156.28" r="54" fill="none" stroke="#FFB9B2" stroke-width="18" mask="url(#lower)"/>
+<circle cx="156.28" cy="99.72" r="54" fill="none" stroke="#FFFFFF" stroke-width="18" mask="url(#upper)"/>
+<path d="M91.23 147.80L80.62 137.19" stroke="#FFB9B2" stroke-width="16" stroke-linecap="round"/>
+<path d="M147.80 91.23L137.19 80.62" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round"/>
+</svg>
