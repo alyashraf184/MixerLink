@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" alt="MixerLink logo: two linked mixer knobs" width="112" height="112">
+
 # MixerLink
 
 MixerLink lets FL Studio users on the same local network work together. It is a Windows program that runs next to FL Studio.

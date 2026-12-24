@@ -537,8 +537,10 @@ fn listen(ctx: &egui::Context, backend: &dyn Backend) {
 }
 
 fn load_logo(ctx: &egui::Context) -> Option<TextureHandle> {
-    let image = crate::decode_png(include_bytes!("../../../assets/logo-dark.png"))?;
-    Some(ctx.load_texture("logo", image, egui::TextureOptions::LINEAR))
+    let image = crate::decode_png(include_bytes!("../../../assets/icon-256.png"))?;
+    // The picture is drawn far smaller than it is; mipmaps keep the thin lines smooth.
+    let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+    Some(ctx.load_texture("logo", image, options))
 }
 
 #[must_use]
