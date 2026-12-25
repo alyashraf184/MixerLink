@@ -1,14 +1,17 @@
 //! The window: top bar, navigation, messages, and the current screen.
 
+use crate::brand::{self, Rings};
 use crate::dialogs::{self, Dialogs};
 use crate::icons::{self, Icon};
+use crate::motion;
+use crate::screens::welcome::{self, Welcome};
 use crate::screens::{files, home, link, live, matrix, settings};
-use crate::theme::{self, Palette, S1, S2, S3, S4, S6};
+use crate::theme::{self, Palette, S1, S2, S3, S4, mix};
 use crate::widgets::{self, Btn, safe};
 use egui::{
     Align, Align2, Area, CentralPanel, Color32, CornerRadius, Frame, Id, Key, Label, Layout,
-    Margin, Modal, Modifiers, Order, Panel, Rect, RichText, ScrollArea, Sense, Stroke,
-    TextureHandle, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Margin, Modifiers, Order, Panel, Rect, RichText, ScrollArea, Sense, Stroke, TextureHandle, Ui,
+    UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use mixerlink_app::api::{
     AppCommand, AppSnapshot, Backend, BridgeState, HealthState, Phase, TransferState,
@@ -25,10 +28,12 @@ const TOAST_SECONDS: f64 = 7.0;
 const TOASTS_SHOWN: usize = 3;
 /// The activity light stays on this long after an edit.
 const ACTIVITY_LIGHT_MS: u64 = 1_200;
+/// So many edits turn a knob of the logo all the way up; the next ones turn it down again.
+const EDITS_PER_TURN: u64 = 12;
 /// "4 s ago" texts are refreshed this often while nothing else happens.
 const CLOCK_REFRESH: Duration = Duration::from_secs(15);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Screen {
     #[default]
     Home,
@@ -61,7 +66,8 @@ impl Screen {
         }
     }
 
-    const fn icon(self) -> Icon {
+    #[must_use]
+    pub const fn icon(self) -> Icon {
         match self {
             Self::Home => Icon::Home,
             Self::Matrix => Icon::Compare,
@@ -111,6 +117,19 @@ impl Cx<'_> {
     }
 }
 
+/// A message in the corner. It is kept for a moment after it is gone, to fade out.
+struct Message {
+    /// Number of the engine's notice, or `None` for one of our own.
+    notice: Option<u64>,
+    icon: Icon,
+    colour: Color32,
+    text: String,
+    gone: bool,
+}
+
+/// Which page is open: the screen, and for Home also what it is showing.
+type Place = (Screen, u8);
+
 #[derive(Debug, Default)]
 struct Screens {
     home: home::State,
@@ -132,7 +151,13 @@ pub struct App {
     confirm: Option<Confirm>,
     local_toast: Option<(String, f64)>,
     first_seen: HashMap<u64, f64>,
+    messages: Vec<Message>,
+    /// The page of the last frame, and from which side the open one arrived (-1 or 1).
+    place: Option<(Place, f32)>,
     logo: Option<TextureHandle>,
+    /// Where the navigation shows the logo; a very low window has no room for it.
+    logo_at: Option<Rect>,
+    welcome: Welcome,
     applied: Option<(bool, u16)>,
     contrast_override: Option<bool>,
     /// For the pictures in the documentation, which messages would cover.
@@ -170,7 +195,11 @@ impl App {
             confirm: None,
             local_toast: None,
             first_seen: HashMap::new(),
+            messages: Vec::new(),
+            place: None,
             logo: load_logo(ctx),
+            logo_at: None,
+            welcome: Welcome::Over,
             applied: None,
             contrast_override: None,
             hide_messages: false,
@@ -181,6 +210,13 @@ impl App {
     pub fn send(&self, command: AppCommand) {
         if let Some(backend) = &self.backend {
             backend.send(command);
+        }
+    }
+
+    /// Starts with the welcome page. Without an engine there is something more urgent to say.
+    pub fn greet(&mut self) {
+        if self.backend.is_some() {
+            self.welcome = Welcome::Open;
         }
     }
 
@@ -224,6 +260,16 @@ impl App {
         let snap = backend.snapshot();
         let (contrast, scale) = self.screens.settings.look(&snap.config);
         self.apply_style(ui, self.contrast_override.unwrap_or(contrast), scale);
+        if self.welcome == Welcome::Open {
+            if welcome::show(ui) {
+                self.welcome = Welcome::Leaving;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        if self.welcome == Welcome::Leaving {
+            welcome::fade_words(ui.ctx());
+        }
         self.shortcuts(ui);
 
         let mut out = Vec::new();
@@ -237,41 +283,52 @@ impl App {
             }
         }
 
-        self.top_bar(ui, &snap, &mut out, &mut leave_demo);
-        self.rail(ui, &snap);
-        let margin = if ui.available_width() < 700.0 { 12 } else { 24 };
+        let whole = ui.max_rect();
+        let edge = self.rail(ui, &snap);
+        let margin = if ui.available_width() < 700.0 { 14 } else { 28 };
+        self.top_bar(ui, &snap, margin, &mut out, &mut leave_demo);
+        let (arrived, from) = self.arrival(ui.ctx(), snap.phase);
         CentralPanel::no_frame()
             .frame(
                 Frame::new()
                     .fill(Palette::of(ui).base)
-                    .inner_margin(Margin {
-                        left: margin,
-                        right: margin,
-                        top: 0,
-                        bottom: 0,
-                    }),
+                    .inner_margin(Margin::symmetric(margin, 0)),
             )
             .show(ui, |ui| {
-                let mut cx = Cx {
-                    snap: &snap,
-                    out: &mut out,
-                    dialogs: &mut self.dialogs,
-                    confirm: &mut self.confirm,
-                    go: &mut self.screen,
-                    demo_wanted: &mut demo_wanted,
-                    toast: &mut toast,
-                    now_ms: unix_ms(),
-                };
-                let s = &mut self.screens;
-                match *cx.go {
-                    Screen::Home => page(ui, "home", |ui| home::show(ui, &mut cx, &mut s.home)),
-                    Screen::Matrix => matrix::show(ui, &mut cx, &mut s.matrix),
-                    Screen::Live => live::show(ui, &mut cx, &mut s.live),
-                    Screen::Files => page(ui, "files", |ui| files::show(ui, &mut cx, &mut s.files)),
-                    Screen::Link => page(ui, "link", |ui| link::show(ui, &mut cx)),
-                    Screen::Settings => settings::show(ui, &mut cx, &mut s.settings),
-                }
+                // A new page comes in from the side of the tab that was pressed.
+                let start = vec2(0.0, 12.0 * from * (1.0 - arrived));
+                let place = UiBuilder::new().max_rect(ui.max_rect().translate(start));
+                ui.scope_builder(place, |ui| {
+                    ui.multiply_opacity(arrived);
+                    let mut cx = Cx {
+                        snap: &snap,
+                        out: &mut out,
+                        dialogs: &mut self.dialogs,
+                        confirm: &mut self.confirm,
+                        go: &mut self.screen,
+                        demo_wanted: &mut demo_wanted,
+                        toast: &mut toast,
+                        now_ms: unix_ms(),
+                    };
+                    let s = &mut self.screens;
+                    match *cx.go {
+                        Screen::Home => {
+                            page(ui, "home", |ui| home::show(ui, &mut cx, &mut s.home));
+                        }
+                        Screen::Matrix => matrix::show(ui, &mut cx, &mut s.matrix),
+                        Screen::Live => live::show(ui, &mut cx, &mut s.live),
+                        Screen::Files => {
+                            page(ui, "files", |ui| files::show(ui, &mut cx, &mut s.files));
+                        }
+                        Screen::Link => page(ui, "link", |ui| link::show(ui, &mut cx)),
+                        Screen::Settings => settings::show(ui, &mut cx, &mut s.settings),
+                    }
+                });
             });
+        page_corners(ui, whole, edge, f32::from(margin).min(20.0));
+        if self.welcome == Welcome::Leaving && welcome::leave(ui, whole, edge, self.logo_at) {
+            self.welcome = Welcome::Over;
+        }
 
         let now = ui.input(|i| i.time);
         if let Some(text) = toast {
@@ -324,34 +381,51 @@ impl App {
         }
     }
 
+    /// How far the open page has arrived (0 to 1), and from which side it comes.
+    fn arrival(&mut self, ctx: &egui::Context, phase: Phase) -> (f32, f32) {
+        let part = match (self.screen, phase) {
+            (Screen::Home, Phase::Idle) => 1,
+            (Screen::Home, Phase::Hosting) => 2,
+            (Screen::Home, Phase::Joined | Phase::Reconnecting) => 3,
+            (Screen::Home, Phase::Opening | Phase::Connecting | Phase::WaitingForApproval) => 4,
+            _ => 0,
+        };
+        let place = (self.screen, part);
+        let from = match self.place {
+            Some((last, from)) if last == place => from,
+            Some((last, _)) if index_of(last.0) > index_of(place.0) => -1.0,
+            _ => 1.0,
+        };
+        self.place = Some((place, from));
+        let id = Id::unique(("page", place));
+        (motion::appear(ctx, id, motion::MOVE), from)
+    }
+
     // ---- frame around the screens ------------------------------------------
 
     fn top_bar(
         &self,
         ui: &mut Ui,
         snap: &AppSnapshot,
+        margin: i8,
         out: &mut Vec<AppCommand>,
         leave_demo: &mut bool,
     ) {
         let p = Palette::of(ui);
         let frame = Frame::new()
-            .fill(p.chrome)
-            .inner_margin(Margin::symmetric(16, 10));
+            .fill(p.base)
+            .inner_margin(Margin::symmetric(margin, 12));
         Panel::top("top-bar")
             .frame(frame)
             .resizable(false)
+            .show_separator_line(p.outlined())
             .show(ui, |ui| {
-                let wide = ui.available_width() >= 860.0;
+                let wide = ui.available_width() >= 780.0;
                 widgets::sides(
                     ui,
+                    |ui| room_state(ui, snap),
                     |ui| {
-                        if let Some(logo) = &self.logo {
-                            ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(32.0)));
-                        }
-                        ui.add_space(S1);
-                        room_state(ui, snap);
-                    },
-                    |ui| {
+                        ui.spacing_mut().item_spacing.x = S4;
                         pause_button(ui, snap, out, wide);
                         if snap.demo {
                             demo_badge(ui, self.parked.is_some(), leave_demo);
@@ -363,32 +437,70 @@ impl App {
             });
     }
 
-    fn rail(&mut self, ui: &mut Ui, snap: &AppSnapshot) {
+    /// The orange navigation. Returns the line where the page begins.
+    fn rail(&mut self, ui: &mut Ui, snap: &AppSnapshot) -> f32 {
         let p = Palette::of(ui);
-        let compact = ui.available_width() < 760.0 || ui.available_height() < 420.0;
-        let width = if compact { 56.0 } else { 92.0 };
-        Panel::left("rail")
-            .frame(
-                Frame::new()
-                    .fill(p.chrome)
-                    .inner_margin(Margin::symmetric(6, 4)),
-            )
+        let room = ui.available_size();
+        let compact = room.x < 760.0 || room.y < 480.0;
+        let (width, height, head) = if compact {
+            (60.0, 44.0, 56.0)
+        } else {
+            (96.0, 60.0, 72.0)
+        };
+        // In a very low window the tabs need all the space.
+        let head = if room.y < 360.0 { S2 } else { head };
+        let panel = Panel::left("rail")
+            .frame(Frame::new().fill(p.rail))
             .resizable(false)
+            .show_separator_line(p.outlined())
             .exact_size(width)
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = S1;
+                ui.spacing_mut().item_spacing = vec2(0.0, S1);
+                let area = ui.max_rect();
+                self.logo_at = (head > S2).then(|| {
+                    let side = if compact { 34.0 } else { 46.0 };
+                    let middle = pos2(area.center().x, area.top() + head / 2.0 + 1.0);
+                    Rect::from_center_size(middle, Vec2::splat(side))
+                });
+                if let Some(rect) = self.logo_at {
+                    self.logo(ui, snap, rect);
+                }
+                ui.add_space(head - S1);
+                let top = area.top() + head;
+                // It moves from tab to tab, not when the window changes its size.
+                #[allow(clippy::cast_precision_loss)]
+                let target = index_of(self.screen) as f32;
+                let id = Id::unique("open-tab");
+                let tab = motion::glide(ui.ctx(), id, target, motion::MOVE);
+                open_tab(ui, area, top + tab * (height + S1), height);
                 for screen in Screen::ALL {
-                    if nav_item(
-                        ui,
-                        screen,
-                        self.screen == screen,
-                        badge(screen, snap),
-                        compact,
-                    ) {
+                    let open = self.screen == screen;
+                    if nav_item(ui, screen, open, badge(screen, snap), height) {
                         self.screen = screen;
                     }
                 }
             });
+        panel.response.rect.right()
+    }
+
+    /// The two knobs of the logo. The dark one turns with every edit that comes in, the
+    /// white one with every edit that goes out.
+    #[allow(clippy::unused_self)]
+    fn logo(&self, ui: &Ui, snap: &AppSnapshot, rect: Rect) {
+        let turned = |name: &str, edits: u64| {
+            let step = edits % (2 * EDITS_PER_TURN);
+            #[allow(clippy::cast_precision_loss)]
+            let target = step.min(2 * EDITS_PER_TURN - step) as f32 / EDITS_PER_TURN as f32;
+            motion::glide(ui.ctx(), Id::unique(("logo", name)), target, motion::TURN)
+        };
+        let rings = Rings {
+            turned: [
+                turned("in", snap.sync.ops_in),
+                turned("out", snap.sync.ops_out),
+            ],
+            ..Rings::of_logo(&Palette::of(ui))
+        };
+        rings.paint(ui.painter(), rect);
     }
 
     fn toasts(&mut self, ui: &Ui, snap: &AppSnapshot, now: f64, out: &mut Vec<AppCommand>) {
@@ -417,44 +529,91 @@ impl App {
             ui.ctx()
                 .request_repaint_after(Duration::from_secs_f64(next_change));
         }
-        if self.hide_messages || (snap.notices.is_empty() && self.local_toast.is_none()) {
+        if self.hide_messages {
             return;
         }
         let p = Palette::of(ui);
+        let hidden = snap.notices.len().saturating_sub(TOASTS_SHOWN);
+        self.collect_messages(&p, snap, hidden);
+        if self.messages.is_empty() && hidden == 0 {
+            return;
+        }
         Area::new(Id::unique("toasts"))
             .order(Order::Foreground)
             .anchor(Align2::RIGHT_BOTTOM, vec2(-S4, -S4))
             .show(ui.ctx(), |ui| {
-                let width = 340.0_f32.min(ui.ctx().content_rect().width() - 2.0 * S4);
+                let width = 350.0_f32.min(ui.ctx().content_rect().width() - 2.0 * S4);
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = S2;
-                if let Some((text, _)) = &self.local_toast {
-                    toast(ui, &p, Icon::Check, p.ok, text, false);
-                }
-                let hidden = snap.notices.len().saturating_sub(TOASTS_SHOWN);
-                for notice in snap.notices.iter().skip(hidden) {
-                    let (icon, colour) = widgets::severity_look(&p, notice.severity);
-                    if toast(ui, &p, icon, colour, &safe(&notice.text), true) {
-                        out.push(AppCommand::DismissNotice(notice.id));
+                self.messages.retain(|message| {
+                    let id = ui.scope_id().with(("message", message.notice));
+                    let arrived = motion::appear(ui.ctx(), id, motion::MOVE);
+                    let shown = motion::reveal(ui, id, !message.gone, |ui| {
+                        let start = vec2(28.0 * (1.0 - arrived), 0.0);
+                        let place = UiBuilder::new().max_rect(ui.max_rect().translate(start));
+                        ui.scope_builder(place, |ui| {
+                            ui.multiply_opacity(arrived);
+                            toast(ui, &p, message)
+                        })
+                        .inner
+                    });
+                    if let (Some(true), Some(notice)) = (shown, message.notice) {
+                        out.push(AppCommand::DismissNotice(notice));
                     }
-                }
+                    !message.gone || shown.is_some()
+                });
                 if hidden > 0 && ui.add(Btn::new("Dismiss all messages").small()).clicked() {
                     out.extend(snap.notices.iter().map(|n| AppCommand::DismissNotice(n.id)));
                 }
             });
     }
 
+    /// Brings the list of shown messages up to date. Old ones are only marked, because they
+    /// still have to fade out.
+    fn collect_messages(&mut self, p: &Palette, snap: &AppSnapshot, hidden: usize) {
+        let own = self.local_toast.iter().map(|(text, _)| Message {
+            notice: None,
+            icon: Icon::Check,
+            colour: p.ok,
+            text: text.clone(),
+            gone: false,
+        });
+        let notices = snap.notices.iter().skip(hidden).map(|notice| {
+            let (icon, colour) = widgets::severity_look(p, notice.severity);
+            Message {
+                notice: Some(notice.id),
+                icon,
+                colour,
+                text: safe(&notice.text),
+                gone: false,
+            }
+        });
+        for message in &mut self.messages {
+            message.gone = true;
+        }
+        for message in own.chain(notices) {
+            let known = |m: &&mut Message| m.notice == message.notice;
+            match self.messages.iter_mut().find(known) {
+                Some(shown) => *shown = message,
+                None => self.messages.push(message),
+            }
+        }
+    }
+
     fn ask_confirmation(&mut self, ui: &Ui, out: &mut Vec<AppCommand>) {
+        let id = Id::unique("confirm");
         let Some(question) = &self.confirm else {
+            widgets::dialog_closed(ui.ctx(), id);
             return;
         };
         let mut answer = None;
-        let response = Modal::new(Id::unique("confirm")).show(ui.ctx(), |ui| {
-            ui.set_width(380.0_f32.min(ui.ctx().content_rect().width() - 80.0));
+        let response = widgets::dialog(ui.ctx(), id, 390.0, |ui| {
             ui.add(Label::new(theme::card_title(safe(&question.title))).wrap());
             widgets::muted(ui, safe(&question.body));
-            ui.add_space(S2);
+            ui.add_space(S3);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Room for the focus ring between the two.
+                ui.spacing_mut().item_spacing.x = S3;
                 if ui.add(Btn::new(question.action).danger()).clicked() {
                     answer = Some(true);
                 }
@@ -530,6 +689,23 @@ impl eframe::App for App {
     }
 }
 
+fn index_of(screen: Screen) -> usize {
+    Screen::ALL.iter().position(|s| *s == screen).unwrap_or(0)
+}
+
+/// Rounds the page where it meets the navigation.
+fn page_corners(ui: &Ui, whole: Rect, edge: f32, radius: f32) {
+    let p = Palette::of(ui);
+    if p.outlined() {
+        return;
+    }
+    let colours = [p.rail, p.base];
+    let painter = ui.painter().with_clip_rect(whole);
+    let (top, bottom) = (pos2(edge, whole.top()), pos2(edge, whole.bottom()));
+    brand::notch(&painter, top, vec2(1.0, 1.0), radius, colours);
+    brand::notch(&painter, bottom, vec2(1.0, -1.0), radius, colours);
+}
+
 /// Redraw when, and only when, the engine has something new.
 fn listen(ctx: &egui::Context, backend: &dyn Backend) {
     let ctx = ctx.clone();
@@ -551,36 +727,76 @@ pub fn unix_ms() -> u64 {
 }
 
 /// A scrolling page with the standard margins.
+///
+/// The scroll bar stands in the margin, so nothing moves aside when it appears.
 pub fn page(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
+    let place = ui.available_rect_before_wrap();
+    let with_bar = place.with_max_x(place.right() + S3);
+    ui.data_mut(|d| d.insert_temp(page_height_id(), place.height()));
+    let mut around = ui.new_child(UiBuilder::new().id_salt(id).max_rect(with_bar));
     ScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .show(&mut around, |ui| {
+            ui.set_max_width(place.width());
             ui.spacing_mut().item_spacing.y = S3;
-            ui.add_space(S4);
+            ui.add_space(S2);
             add(ui);
-            ui.add_space(S6);
+            ui.add_space(S4);
         });
+    ui.expand_to_include_rect(place);
 }
 
-/// Title on the left, actions on the right.
+fn page_height_id() -> Id {
+    Id::unique("page-height")
+}
+
+/// How much of the open [`page`] the window shows at once.
+pub fn page_height(ui: &Ui) -> f32 {
+    ui.data(|d| d.get_temp(page_height_id())).unwrap_or(0.0)
+}
+
+/// Title on the left, actions on the right, or below it when there is no room.
 pub fn heading(ui: &mut Ui, title: &str, hint: &str, actions: impl FnOnce(&mut Ui)) {
+    let id = ui.scope_id().with(("heading", title));
+    // Known from the last frame; infinite while the buttons need more than one row.
+    let buttons = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+    let font = theme::strong(theme::PAGE_TITLE);
+    let text = widgets::one_line(ui, title, font, Palette::of(ui).text, f32::INFINITY);
+    let beside = text.size().x + S3 + buttons <= ui.available_width();
+    let mut width = 0.0;
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        widgets::sides(
-            ui,
-            |ui| {
-                ui.add(Label::new(theme::page_title(title)).truncate());
-            },
-            |ui| {
-                ui.spacing_mut().item_spacing.x = S2;
-                actions(ui);
-            },
-        );
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let name = Label::new(theme::page_title(title)).truncate();
+        let add = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(S2);
+            actions(ui);
+            let used = ui.min_rect();
+            let one_row = used.height() < 1.5 * theme::CONTROL_HEIGHT;
+            width = if one_row { used.width() } else { f32::INFINITY };
+        };
+        if beside {
+            widgets::sides(
+                ui,
+                |ui| {
+                    ui.add(name);
+                },
+                add,
+            );
+        } else {
+            ui.add(name);
+            ui.add_space(S1);
+            widgets::row(ui, add);
+        }
         if !hint.is_empty() {
             widgets::muted(ui, hint);
         }
     });
+    #[allow(clippy::float_cmp)]
+    if width != buttons {
+        ui.data_mut(|d| d.insert_temp(id, width));
+        ui.ctx().request_repaint();
+    }
 }
 
 // ---- parts of the top bar --------------------------------------------------
@@ -606,7 +822,7 @@ fn room_state(ui: &mut Ui, snap: &AppSnapshot) {
             Some(room) => safe(&room.name),
             None => "MixerLink".to_owned(),
         };
-        widgets::cut(ui, theme::bold(title));
+        widgets::cut(ui, theme::card_title(title));
         let mut text = phase_text(snap.phase).to_owned();
         if snap.phase.in_room() {
             let people = snap.peers.len();
@@ -695,12 +911,19 @@ fn activity_light(ui: &mut Ui, snap: &AppSnapshot) {
     let lit = !snap.sync.paused && age.is_some_and(|age| age < ACTIVITY_LIGHT_MS);
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
     if lit {
-        ui.painter().circle_filled(rect.center(), 5.0, p.ok);
         let left = ACTIVITY_LIGHT_MS.saturating_sub(age.unwrap_or(0)).max(20);
         ui.ctx().request_repaint_after(Duration::from_millis(left));
-    } else {
-        ui.painter()
-            .circle_stroke(rect.center(), 4.5, Stroke::new(1.5, p.outline));
+    }
+    // A ring that fills while edits are moving.
+    let t = motion::ease(ui.ctx(), response.id.with("lit"), lit, motion::MOVE);
+    let painter = ui.painter();
+    painter.circle_stroke(
+        rect.center(),
+        5.5,
+        Stroke::new(2.0, mix(p.outline, p.ok, t)),
+    );
+    if t > 0.0 {
+        painter.circle_filled(rect.center(), 5.5 * t, p.ok);
     }
     let word = if lit {
         "Edits are moving"
@@ -719,7 +942,7 @@ fn demo_badge(ui: &mut Ui, can_leave: bool, leave: &mut bool) {
     if can_leave && ui.add(Btn::new("Leave demo").quiet().small()).clicked() {
         *leave = true;
     }
-    widgets::chip_filled(ui, None, "DEMO", Color32::BLACK, p.warn)
+    widgets::tag(ui, "DEMO", p.on_chosen, p.chosen)
         .on_hover_text("Everything shown is made up. Nothing leaves this PC.");
 }
 
@@ -764,9 +987,36 @@ fn badge(screen: Screen, snap: &AppSnapshot) -> usize {
     }
 }
 
-fn nav_item(ui: &mut Ui, screen: Screen, selected: bool, badge: usize, compact: bool) -> bool {
+/// The open tab is an opening in the orange that shows the page behind it.
+fn open_tab(ui: &Ui, area: Rect, top: f32, height: f32) {
     let p = Palette::of(ui);
-    let height = if compact { 44.0 } else { 60.0 };
+    let painter = ui.painter();
+    if p.outlined() {
+        let at = Rect::from_min_max(
+            pos2(area.left() + 6.0, top),
+            pos2(area.right() - 6.0, top + height),
+        );
+        painter.rect_filled(at, 12.0, p.chosen);
+        return;
+    }
+    let at = Rect::from_min_max(
+        pos2(area.left() + S2, top),
+        pos2(area.right(), top + height),
+    );
+    let corners = CornerRadius {
+        nw: 14,
+        sw: 14,
+        ..CornerRadius::ZERO
+    };
+    painter.rect_filled(at, corners, p.base);
+    let colours = [p.base, p.rail];
+    brand::notch(painter, at.right_top(), vec2(-1.0, -1.0), 12.0, colours);
+    brand::notch(painter, at.right_bottom(), vec2(-1.0, 1.0), 12.0, colours);
+}
+
+fn nav_item(ui: &mut Ui, screen: Screen, open: bool, badge: usize, height: f32) -> bool {
+    let p = Palette::of(ui);
+    let compact = height < 50.0;
     let size = vec2(ui.available_width(), height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let name = if badge > 0 {
@@ -774,55 +1024,68 @@ fn nav_item(ui: &mut Ui, screen: Screen, selected: bool, badge: usize, compact: 
     } else {
         screen.label().to_owned()
     };
-    response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, &name));
+    response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, open, &name));
+    let ctx = ui.ctx();
     let painter = ui.painter();
-    if selected || response.hovered() {
-        let fill = if selected { p.raised } else { p.card };
-        painter.rect_filled(rect, CornerRadius::same(8), fill);
+    let id = response.id;
+    let follow = |name: &str, on: bool| motion::ease(ctx, id.with(name), on, motion::QUICK);
+    let lit = follow("hover", response.hovered() && !open);
+    let pressed = follow("press", response.is_pointer_button_down_on());
+    let chosen = motion::ease(ctx, id.with("open"), open, motion::MOVE);
+
+    // The part of the item that is painted; the whole width can be pressed.
+    let tile = Rect::from_min_max(
+        rect.min + vec2(S2, 0.0),
+        pos2(rect.right() - S2, rect.bottom()),
+    );
+    if lit > 0.0 {
+        let shade = if p.outlined() {
+            p.hover
+        } else {
+            Color32::WHITE
+        };
+        let strength = if p.outlined() { lit } else { 0.22 * lit };
+        painter.rect_filled(tile, 14.0, shade.gamma_multiply(strength));
     }
-    if selected {
-        let bar = Rect::from_min_size(rect.min + vec2(0.0, height * 0.25), vec2(3.0, height * 0.5));
-        painter.rect_filled(bar, 1.5, p.accent);
-    }
-    let colour = if selected || response.hovered() {
-        p.text
-    } else {
-        p.muted
-    };
+    let on_open = if p.outlined() { p.on_chosen } else { p.text };
+    let colour = mix(p.on_rail, on_open, chosen);
     let centre = if compact {
-        rect.center()
+        tile.center()
     } else {
-        pos2(rect.center().x, rect.top() + 22.0)
+        pos2(tile.center().x, rect.top() + 23.0)
     };
-    icons::paint(
+    // The icon hops when its tab opens, and gives way under the finger.
+    let hop = (chosen * std::f32::consts::PI).sin() * 0.14;
+    let side = 23.0 * (1.0 + hop - 0.08 * pressed);
+    let turn = if screen == Screen::Settings {
+        // One tooth further, so it looks the same when it stops.
+        chosen * std::f32::consts::FRAC_PI_4
+    } else {
+        0.0
+    };
+    icons::paint_turned(
         painter,
-        Rect::from_center_size(centre, Vec2::splat(22.0)),
+        Rect::from_center_size(centre, Vec2::splat(side)),
         screen.icon(),
         colour,
+        turn,
     );
     if !compact {
-        let font = egui::FontId::proportional(12.0);
+        let font = egui::FontId::proportional(12.5);
         let label = widgets::one_line(ui, screen.label(), font, colour, rect.width());
-        let x = rect.center().x - label.size().x / 2.0;
-        painter.galley(pos2(x, rect.bottom() - 21.0), label, colour);
+        let x = tile.center().x - label.size().x / 2.0;
+        painter.galley_with_override_text_color(pos2(x, rect.bottom() - 21.0), label, colour);
     }
     if badge > 0 {
-        let at = centre + vec2(13.0, -10.0);
-        painter.circle_filled(at, 8.0, p.accent_fill);
-        let text = if badge > 9 {
-            "9+".to_owned()
-        } else {
-            badge.to_string()
-        };
-        painter.text(
-            at,
-            Align2::CENTER_CENTER,
-            text,
-            theme::strong(11.0),
-            p.on_accent,
+        nav_badge(
+            ui,
+            id.with(("badge", badge)),
+            centre + vec2(14.0, -10.0),
+            badge,
+            chosen,
         );
     }
-    widgets::focus_ring(ui, &response, rect.shrink(2.0), 8.0);
+    widgets::focus_ring(ui, &response, tile.shrink(3.0), 11.0);
     let clicked = response.clicked();
     if compact {
         response.on_hover_text(name);
@@ -830,22 +1093,45 @@ fn nav_item(ui: &mut Ui, screen: Screen, selected: bool, badge: usize, compact: 
     clicked
 }
 
-fn toast(ui: &mut Ui, p: &Palette, kind: Icon, colour: Color32, text: &str, close: bool) -> bool {
+/// Pops up when the number changes.
+fn nav_badge(ui: &Ui, id: Id, at: egui::Pos2, count: usize, open: f32) {
+    let p = Palette::of(ui);
+    let (fill, colour) = if p.outlined() {
+        (p.accent_fill, p.on_accent)
+    } else {
+        // Dark on the orange, and orange where the open tab shows the dark page.
+        (mix(p.on_rail, p.rail, open), mix(p.rail, p.on_rail, open))
+    };
+    let size = motion::appear(ui.ctx(), id, motion::MOVE);
+    let text = if count > 9 {
+        "9+".to_owned()
+    } else {
+        count.to_string()
+    };
+    let painter = ui.painter();
+    painter.circle_filled(at, 8.5 * (0.4 + 0.6 * size), fill);
+    let font = theme::strong(11.5);
+    painter.text(at, Align2::CENTER_CENTER, text, font, colour);
+}
+
+/// Returns true when the close button was pressed.
+fn toast(ui: &mut Ui, p: &Palette, message: &Message) -> bool {
+    let close = message.notice.is_some();
     let mut dismissed = false;
     Frame::new()
         .fill(p.raised)
-        .stroke(Stroke::new(1.0, p.outline))
-        .corner_radius(CornerRadius::same(8))
+        .stroke(Stroke::new(1.0, p.edge))
+        .corner_radius(CornerRadius::same(14))
         .shadow(ui.visuals().popup_shadow)
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
-                widgets::icon(ui, kind, 18.0, colour);
+                widgets::icon(ui, message.icon, 18.0, message.colour);
                 let room = ui.available_width() - if close { 36.0 } else { 0.0 };
                 ui.vertical(|ui| {
                     ui.set_width(room);
-                    ui.add(Label::new(RichText::new(text)).wrap());
+                    ui.add(Label::new(RichText::new(&message.text)).wrap());
                 });
                 if close {
                     dismissed = ui

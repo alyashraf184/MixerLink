@@ -1,13 +1,13 @@
 //! Compares the plugins and versions of everybody in the room.
 
 use crate::app::{Cx, heading};
+use crate::brand::{self, Rings};
 use crate::dialogs::Purpose;
 use crate::icons::{self, Icon};
+use crate::motion;
 use crate::theme::{self, Palette, S1, S2, S3, S4};
 use crate::widgets::{self, Btn, safe};
-use egui::{
-    Color32, FontId, Id, Label, Modal, Rect, ScrollArea, Sense, Ui, Vec2, WidgetInfo, pos2, vec2,
-};
+use egui::{Color32, FontId, Id, Label, Rect, ScrollArea, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 use egui_extras::{Column, TableBuilder};
 use mixerlink_app::api::{AppCommand, ReportFormat};
 use mixerlink_proto::Text;
@@ -17,12 +17,12 @@ use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-const ROW_HEIGHT: f32 = 36.0;
+const ROW_HEIGHT: f32 = 38.0;
 const MAX_ALIASES: usize = 200;
 /// From this width on, all page actions fit next to the title.
 const WIDE: f32 = 760.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 enum Filter {
     #[default]
     All,
@@ -60,7 +60,7 @@ impl Filter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 enum SortBy {
     Name,
     /// Worst first.
@@ -93,7 +93,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
     // Tall windows: the table takes what is left. Small windows: the page scrolls.
     if ui.available_height() >= 520.0 {
         ui.spacing_mut().item_spacing.y = S3;
-        ui.add_space(S4);
+        ui.add_space(S2);
         content(ui, cx, state, None);
     } else {
         crate::app::page(ui, "matrix", |ui| content(ui, cx, state, Some(320.0)));
@@ -108,7 +108,13 @@ fn content(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State, table_height: Option
         let scanning = cx.snap.scan.running;
         let label = if scanning { "Scanning" } else { "Scan again" };
         if ui
-            .add_enabled(!scanning, Btn::new(label).icon(Icon::Refresh))
+            .add_enabled(
+                !scanning,
+                Btn::new(label)
+                    .icon(Icon::Refresh)
+                    .spin_once()
+                    .busy(scanning),
+            )
             .on_hover_text("Looks for FL Studio and plugins again. Plugins are never started.")
             .clicked()
         {
@@ -123,18 +129,22 @@ fn content(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State, table_height: Option
     });
     let Some(report) = report.filter(|r| !r.rows.is_empty()) else {
         widgets::card(ui, |ui| {
-            let (title, text) = if cx.snap.scan.running {
-                (
-                    "Looking for your plugins",
-                    "This can take a minute the first time.",
-                )
+            if cx.snap.scan.running {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(S4);
+                    brand::waiting(ui, 64.0, 0.0);
+                    ui.add(Label::new(theme::bold("Looking for your plugins")).wrap());
+                    widgets::muted(ui, "This can take a minute the first time.");
+                    ui.add_space(S4);
+                });
             } else {
-                (
+                widgets::empty(
+                    ui,
+                    Icon::Compare,
                     "No plugin list yet",
                     "Click Scan again to find FL Studio and your plugins.",
-                )
-            };
-            widgets::empty(ui, Icon::Compare, title, text);
+                );
+            }
         });
         return;
     };
@@ -159,25 +169,35 @@ fn content(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State, table_height: Option
         });
         return;
     }
-    if let Some(sort) = table(ui, &report, rows, state.sort, height) {
+    // Another filter or order shows other rows, so they fade in.
+    let id = ui.scope_id().with(("rows", state.filter, state.sort));
+    let seen = motion::appear(ui.ctx(), id, motion::MOVE);
+    let clicked = ui.scope(|ui| {
+        ui.multiply_opacity(0.25 + 0.75 * seen);
+        table(ui, &report, rows, state.sort, height)
+    });
+    if let Some(sort) = clicked.inner {
         state.sort = sort;
     }
 }
 
 fn report_menu(ui: &mut Ui, cx: &mut Cx<'_>, report: &CompatReport) {
-    if ui.add(Btn::new("Copy report").icon(Icon::Copy)).clicked() {
+    if ui
+        .add(Btn::new("Copy report").icon(Icon::Copy).confirms())
+        .clicked()
+    {
         cx.copy(ui, "Report", report_text(report));
     }
     let button = ui.add_enabled(
         !cx.dialogs.is_open(),
         Btn::new("Save report").icon(Icon::Download),
     );
-    egui::Popup::menu(&button).show(|ui| {
+    widgets::menu(&button, |ui| {
         for (label, format) in [
             ("Text report (Markdown)", ReportFormat::Markdown),
             ("Data file (JSON)", ReportFormat::Json),
         ] {
-            if ui.add(Btn::new(label).quiet()).clicked() {
+            if ui.add(Btn::new(label).entry()).clicked() {
                 cx.dialogs.open(ui.ctx(), Purpose::ExportReport(format));
                 ui.close();
             }
@@ -187,56 +207,98 @@ fn report_menu(ui: &mut Ui, cx: &mut Cx<'_>, report: &CompatReport) {
 
 // ---- summary ---------------------------------------------------------------
 
+/// What a tile shows next to its number or word.
+#[derive(Clone, Copy)]
+enum Sign {
+    /// The rings of the logo: linked when everybody has the same, apart when not.
+    Rings(Option<bool>),
+    /// A knob turned to this percentage.
+    Knob(u8),
+}
+
+impl Sign {
+    fn text(self) -> String {
+        match self {
+            Self::Rings(Some(true)) => "Same".to_owned(),
+            Self::Rings(Some(false)) => "Different".to_owned(),
+            Self::Rings(None) => "Nobody to compare".to_owned(),
+            Self::Knob(percent) => format!("{percent} %"),
+        }
+    }
+
+    fn draw(self, ui: &mut Ui, size: f32) {
+        let p = Palette::of(ui);
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+        let id = ui.scope_id().with("sign");
+        match self {
+            Self::Rings(same) => {
+                let (back, front) = match same {
+                    Some(true) => (p.accent, p.text),
+                    Some(false) => (p.warn, p.warn),
+                    None => (p.outline, p.outline),
+                };
+                let apart = if same == Some(true) { 0.0 } else { 1.0 };
+                let rings = Rings {
+                    apart: motion::glide(ui.ctx(), id, apart, motion::TURN),
+                    ..Rings::linked(back, front)
+                };
+                rings.paint(ui.painter(), rect);
+            }
+            Self::Knob(percent) => {
+                let colour = widgets::share_colour(&p, percent);
+                let part = f32::from(percent.min(100)) / 100.0;
+                // The knob is turned up when the page opens.
+                let up = motion::appear(ui.ctx(), id.with("up"), motion::TURN);
+                let part = motion::glide(ui.ctx(), id, part, motion::TURN) * up;
+                brand::knob(ui.painter(), rect, part, colour, brand::quiet_track(&p));
+            }
+        }
+    }
+}
+
 fn tiles(ui: &mut Ui, report: &CompatReport) {
     let p = Palette::of(ui);
-    let same = |value: Option<bool>| match value {
-        Some(true) => ("Same".to_owned(), Icon::CheckCircle, p.ok),
-        Some(false) => ("Different".to_owned(), Icon::Warning, p.warn),
-        None => ("Nobody to compare".to_owned(), Icon::Info, p.muted),
-    };
-    let percent = |value: u8| {
-        let (icon, colour) = match value {
-            95.. => (Icon::CheckCircle, p.ok),
-            70..=94 => (Icon::Info, p.info),
-            _ => (Icon::Warning, p.warn),
-        };
-        (format!("{value} %"), icon, colour)
-    };
     let tiles = [
         (
             "FL Studio version",
-            same(report.fl_versions_match),
+            Sign::Rings(report.fl_versions_match),
             "Projects saved in a newer FL Studio cannot be opened in an older one.",
         ),
         (
             "Sample rate",
-            same(report.sample_rates_match),
+            Sign::Rings(report.sample_rates_match),
             "How many times per second sound is measured. Different rates can change how effects sound.",
         ),
         (
             "FL Studio plugins shared",
-            percent(report.native_ready_percent),
+            Sign::Knob(report.native_ready_percent),
             "Plugins that come with FL Studio and that everybody has.",
         ),
         (
             "Other plugins shared",
-            percent(report.third_party_ready_percent),
+            Sign::Knob(report.third_party_ready_percent),
             "Plugins from other makers that everybody has.",
         ),
     ];
-    widgets::grid(ui, 180.0, tiles.len(), |ui, index| {
-        let Some((title, (value, icon, colour), help)) = tiles.get(index) else {
+    ui.add_space(S1);
+    widgets::card_grid(ui, "tiles", 180.0, tiles.len(), |ui, index| {
+        let Some((title, sign, help)) = tiles.get(index) else {
             return;
         };
-        let response = widgets::card(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            widgets::cut(ui, theme::small(*title).color(p.muted));
-            ui.horizontal(|ui| {
-                widgets::icon(ui, *icon, 18.0, *colour);
-                widgets::cut(ui, theme::bold(value.as_str()).size(17.0));
+        let content = ui.horizontal(|ui| {
+            sign.draw(ui, 46.0);
+            ui.add_space(S1);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let word = egui::RichText::new(sign.text()).font(theme::strong(20.0));
+                widgets::cut(ui, word);
+                ui.add(Label::new(theme::small(*title).color(p.muted)).wrap());
             });
         });
-        response.response.on_hover_text(*help);
+        // The whole tile explains itself, not only the letters.
+        let tile = content.response.rect.expand(14.0);
+        let id = ui.scope_id().with("tile");
+        ui.interact(tile, id, Sense::hover()).on_hover_text(*help);
     });
 }
 
@@ -249,7 +311,7 @@ fn alerts(ui: &mut Ui, report: &CompatReport) {
         // Three rows, then it scrolls, so the table keeps its space.
         ScrollArea::vertical()
             .id_salt("alerts")
-            .max_height(76.0)
+            .max_height(80.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = S1;
@@ -271,7 +333,7 @@ fn toolbar(ui: &mut Ui, cx: &Cx<'_>, state: &mut State, wide: bool) {
     ui.horizontal_wrapped(|ui| {
         let width = 230.0_f32.min(ui.available_width());
         ui.allocate_ui(vec2(width, 34.0), |ui| {
-            widgets::text_box(ui, &mut state.search, "Search plugin or maker", 80)
+            widgets::search_box(ui, &mut state.search, "Search plugin or maker", 80)
                 .accessible_name("Search plugins");
         });
         for (filter, count) in Filter::ALL.into_iter().zip(counts) {
@@ -518,23 +580,19 @@ fn column_title(ui: &mut Ui, text: &str, direction: Option<bool>) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     response
         .widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("Sort by {text}")));
-    let colour = if response.hovered() || direction.is_some() {
-        p.text
-    } else {
-        p.muted
-    };
+    let lit = response.hovered() || direction.is_some();
+    let lit = motion::ease(ui.ctx(), response.id.with("lit"), lit, motion::QUICK);
+    let colour = theme::mix(p.muted, p.text, lit);
     let galley = widgets::one_line(ui, text, theme::strong(13.0), colour, rect.width() - 18.0);
     let end = rect.left() + galley.size().x;
-    let y = rect.center().y - galley.size().y / 2.0;
-    ui.painter().galley(pos2(rect.left(), y), galley, colour);
+    let at = pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+    ui.painter()
+        .galley_with_override_text_color(at, galley, colour);
     if let Some(reversed) = direction {
-        let icon = if reversed {
-            Icon::ChevronUp
-        } else {
-            Icon::ChevronDown
-        };
-        let at = Rect::from_center_size(pos2(end + 11.0, rect.center().y), Vec2::splat(14.0));
-        icons::paint(ui.painter(), at, icon, colour);
+        let at = Rect::from_center_size(pos2(end + 11.0, rect.center().y), Vec2::splat(13.0));
+        let angle = if reversed { std::f32::consts::PI } else { 0.0 };
+        let turn = motion::glide(ui.ctx(), response.id.with("turn"), angle, motion::MOVE);
+        icons::paint_turned(ui.painter(), at, Icon::ChevronDown, p.accent, turn);
     }
     widgets::focus_ring(ui, &response, rect, 4.0);
     let clicked = response.clicked();
@@ -574,15 +632,9 @@ fn peer_cell(ui: &mut Ui, row: &CompatRow, peer: usize) {
         .cells
         .first()
         .is_some_and(|mine| mine.installed != cell.installed);
-    let colour = if missing {
-        p.bad
-    } else if differs {
-        p.text
-    } else {
-        p.muted
-    };
+    let colour = if differs && !missing { p.text } else { p.muted };
     if missing {
-        widgets::icon(ui, Icon::Cross, 14.0, colour);
+        widgets::icon(ui, Icon::Cross, 12.0, p.bad);
         ui.add_space(S1);
     }
     let text = safe(&cell_text(cell));
@@ -597,14 +649,15 @@ fn peer_cell(ui: &mut Ui, row: &CompatRow, peer: usize) {
 // ---- name rules ------------------------------------------------------------
 
 fn alias_editor(ui: &Ui, cx: &mut Cx<'_>, state: &mut State) {
+    let id = Id::unique("aliases");
     let Some(rules) = &mut state.aliases else {
+        widgets::dialog_closed(ui.ctx(), id);
         return;
     };
     let mut close = false;
     let mut save = false;
-    let response = Modal::new(Id::unique("aliases")).show(ui.ctx(), |ui| {
+    let response = widgets::dialog(ui.ctx(), id, 560.0, |ui| {
         let screen = ui.ctx().content_rect().size();
-        ui.set_width(560.0_f32.min(screen.x - 80.0));
         widgets::card_heading(
             ui,
             "Name rules",
@@ -615,11 +668,19 @@ fn alias_editor(ui: &Ui, cx: &mut Cx<'_>, state: &mut State) {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 if rules.is_empty() {
-                    widgets::empty(ui, Icon::Swap, "No rules yet", "Click Add rule to make one.");
+                    widgets::empty(
+                        ui,
+                        Icon::Swap,
+                        "No rules yet",
+                        "Click Add rule to make one.",
+                    );
                 }
                 let mut remove = None;
                 for (index, (from, to)) in rules.iter_mut().enumerate() {
                     ui.push_id(index, |ui| {
+                        let seen =
+                            motion::appear(ui.ctx(), ui.scope_id().with("seen"), motion::MOVE);
+                        ui.multiply_opacity(seen);
                         ui.horizontal(|ui| {
                             let width = ((ui.available_width() - 120.0) / 2.0).max(60.0);
                             ui.allocate_ui(vec2(width, 34.0), |ui| {

@@ -1,7 +1,8 @@
 //! Line icons drawn with code, so they stay sharp at every size and need no font.
-//! Coordinates are on a 24 x 24 grid.
+//! Coordinates are on a 24 x 24 grid. Lines end round, like the pointers in the logo.
 
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2};
+use crate::brand;
+use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, emath::Rot2};
 use std::f32::consts::{PI, TAU};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,25 +52,29 @@ pub enum Icon {
 
 struct Pen<'a> {
     painter: &'a Painter,
-    origin: Pos2,
+    centre: Pos2,
     scale: f32,
     stroke: Stroke,
+    turn: Rot2,
 }
 
 impl Pen<'_> {
     fn at(&self, x: f32, y: f32) -> Pos2 {
-        pos2(
-            self.origin.x + x * self.scale,
-            self.origin.y + y * self.scale,
-        )
+        let from_centre = egui::vec2(x - 12.0, y - 12.0) * self.scale;
+        self.centre + self.turn * from_centre
     }
     fn line(&self, points: &[(f32, f32)]) {
-        let points = points.iter().map(|(x, y)| self.at(*x, *y)).collect();
-        self.painter.add(Shape::line(points, self.stroke));
+        let points: Vec<Pos2> = points.iter().map(|(x, y)| self.at(*x, *y)).collect();
+        for pair in points.windows(2) {
+            if let [from, to] = pair {
+                brand::round_line(self.painter, *from, *to, self.stroke);
+            }
+        }
     }
     fn closed(&self, points: &[(f32, f32)]) {
-        let points = points.iter().map(|(x, y)| self.at(*x, *y)).collect();
-        self.painter.add(Shape::closed_line(points, self.stroke));
+        let mut round = points.to_vec();
+        round.extend(points.first());
+        self.line(&round);
     }
     fn circle(&self, x: f32, y: f32, r: f32) {
         self.painter
@@ -81,13 +86,16 @@ impl Pen<'_> {
     }
     /// Angles in turns, clockwise, starting at three o'clock.
     fn arc(&self, x: f32, y: f32, r: f32, from: f32, to: f32) {
-        let points = (0u8..=16)
+        let points: Vec<Pos2> = (0u8..=16)
             .map(|i| {
                 let turn = from + (to - from) * f32::from(i) / 16.0;
                 let (sin, cos) = (turn * TAU).sin_cos();
                 self.at(x + r * cos, y + r * sin)
             })
             .collect();
+        for end in [points.first(), points.last()].into_iter().flatten() {
+            brand::round_end(self.painter, *end, self.stroke);
+        }
         self.painter.add(Shape::line(points, self.stroke));
     }
     fn rect(&self, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32) {
@@ -100,16 +108,42 @@ impl Pen<'_> {
     }
 }
 
-#[allow(clippy::too_many_lines)]
-pub fn paint(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
-    let side = rect.width().min(rect.height());
-    let scale = side / 24.0;
-    let pen = Pen {
+fn pen(painter: &Painter, rect: Rect, colour: Color32, turn: f32) -> Pen<'_> {
+    let scale = rect.width().min(rect.height()) / 24.0;
+    Pen {
         painter,
-        origin: rect.center() - egui::Vec2::splat(side / 2.0),
+        centre: rect.center(),
         scale,
-        stroke: Stroke::new((1.9 * scale).max(1.25), colour),
+        stroke: Stroke::new((2.3 * scale).max(1.5), colour),
+        turn: Rot2::from_angle(turn),
+    }
+}
+
+pub fn paint(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
+    paint_turned(painter, rect, icon, colour, 0.0);
+}
+
+/// A check mark of which only the first part is drawn, from 0 to 1.
+pub fn paint_check(painter: &Painter, rect: Rect, colour: Color32, part: f32) {
+    let pen = pen(painter, rect, colour, 0.0);
+    let (start, corner, end) = ((4.5, 12.5), (9.8, 17.8), (19.5, 6.8));
+    let between = |a: (f32, f32), b: (f32, f32), t: f32| {
+        let t = t.clamp(0.0, 1.0);
+        (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
     };
+    // The short stroke is about a third of the way.
+    if part < 0.35 {
+        pen.line(&[start, between(start, corner, part / 0.35)]);
+    } else {
+        pen.line(&[start, corner, between(corner, end, (part - 0.35) / 0.65)]);
+    }
+}
+
+/// `turn` is in radians, clockwise. Meant for icons without boxes, which do not turn.
+#[allow(clippy::too_many_lines)]
+pub fn paint_turned(painter: &Painter, rect: Rect, icon: Icon, colour: Color32, turn: f32) {
+    let pen = pen(painter, rect, colour, turn);
+    let scale = pen.scale;
     match icon {
         Icon::Home => {
             pen.line(&[(3.5, 11.0), (12.0, 3.5), (20.5, 11.0)]);
@@ -235,22 +269,19 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
             pen.dot(12.0, 17.2, 1.2);
         }
         Icon::Copy => {
-            pen.rect(8.5, 8.5, 20.0, 20.0, 2.0);
-            pen.line(&[
-                (5.0, 15.5),
-                (4.0, 15.5),
-                (4.0, 4.0),
-                (15.5, 4.0),
-                (15.5, 5.0),
-            ]);
+            pen.rect(9.0, 9.0, 20.5, 20.5, 2.5);
+            pen.line(&[(3.5, 15.0), (3.5, 6.0)]);
+            pen.arc(6.0, 6.0, 2.5, 0.5, 0.75);
+            pen.line(&[(6.0, 3.5), (15.0, 3.5)]);
         }
         Icon::Search => {
             pen.circle(10.5, 10.5, 6.5);
             pen.line(&[(15.3, 15.3), (20.5, 20.5)]);
         }
         Icon::Refresh => {
-            pen.arc(12.0, 12.0, 8.0, 0.02, 0.8);
-            pen.line(&[(14.4, 0.9), (14.6, 4.6), (10.8, 5.6)]);
+            pen.arc(11.5, 12.0, 8.0, 0.054, 0.875);
+            pen.line(&[(17.16, 6.34), (21.0, 10.0)]);
+            pen.line(&[(21.0, 4.5), (21.0, 10.0), (15.5, 10.0)]);
         }
         Icon::Download | Icon::Upload => {
             pen.line(&[(4.0, 16.0), (4.0, 20.0), (20.0, 20.0), (20.0, 16.0)]);

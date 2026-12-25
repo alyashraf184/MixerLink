@@ -3,10 +3,11 @@
 use crate::app::{Confirm, Cx, heading, page};
 use crate::dialogs::Purpose;
 use crate::icons::Icon;
+use crate::motion;
 use crate::screens::home::role_picker;
 use crate::theme::{self, Palette, S3, S4};
 use crate::widgets::{self, Btn, safe};
-use egui::{CentralPanel, ComboBox, Frame, Margin, Panel, ScrollArea, Slider, Ui, Vec2};
+use egui::{Frame, Margin, Panel, ScrollArea, Slider, Ui};
 use mixerlink_app::Config;
 use mixerlink_app::api::{AppCommand, KeyboardState};
 use mixerlink_proto::control::DisplayName;
@@ -156,41 +157,51 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
         state.form = Some((saved.clone(), Draft::new(saved)));
     }
     let dirty = state.form.as_ref().is_some_and(changed);
-    if dirty {
-        save_bar(ui, cx, state);
-    }
-    CentralPanel::no_frame().show(ui, |ui| {
-        page(ui, "settings", |ui| {
-            heading(ui, "Settings and privacy", "", |_| {});
-            let Some((_, draft)) = &mut state.form else {
-                return;
-            };
-            widgets::grid(ui, 380.0, 2, |ui, index| {
-                ui.spacing_mut().item_spacing.y = S3;
-                if index == 0 {
-                    widgets::card(ui, |ui| you(ui, draft));
-                    widgets::card(ui, |ui| rooms(ui, draft));
-                    widgets::card(ui, |ui| live_sync(ui, draft));
-                    widgets::card(ui, |ui| live_notes(ui, cx, draft));
-                } else {
-                    widgets::card(ui, |ui| look(ui, draft));
-                    widgets::card(ui, |ui| received_files(ui, cx, draft));
-                    widgets::card(ui, |ui| folders(ui, cx, draft));
-                }
-            });
-            shared_data(ui, cx, state);
-            devices(ui, cx);
-            banned(ui, cx);
+    save_bar(ui, cx, state, dirty);
+    page(ui, "settings", |ui| {
+        heading(ui, "Settings and privacy", "", |_| {});
+        let Some((_, draft)) = &mut state.form else {
+            return;
+        };
+        widgets::grid(ui, 380.0, 2, |ui, index| {
+            ui.spacing_mut().item_spacing.y = S3;
+            if index == 0 {
+                widgets::card(ui, |ui| you(ui, draft));
+                widgets::card(ui, |ui| rooms(ui, draft));
+                widgets::card(ui, |ui| live_sync(ui, draft));
+                widgets::card(ui, |ui| live_notes(ui, cx, draft));
+            } else {
+                widgets::card(ui, |ui| look(ui, draft));
+                widgets::card(ui, |ui| received_files(ui, cx, draft));
+                widgets::card(ui, |ui| folders(ui, cx, draft));
+            }
         });
+        shared_data(ui, cx, state);
+        devices(ui, cx);
+        banned(ui, cx);
     });
 }
 
-fn save_bar(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
+/// Slides in at the bottom while something is not saved.
+fn save_bar(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State, dirty: bool) {
     let p = Palette::of(ui);
     let finished = state.form.as_ref().and_then(|(_, draft)| draft.build());
     let mut discard = false;
-    let frame = Frame::new().inner_margin(Margin::symmetric(0, 10));
-    Panel::bottom("save-settings").frame(frame).show(ui, |ui| {
+    let frame = Frame::new()
+        .fill(p.raised)
+        .stroke(egui::Stroke::new(1.0, p.edge))
+        .corner_radius(theme::CARD_RADIUS)
+        .inner_margin(Margin::symmetric(16, 10))
+        .outer_margin(Margin::symmetric(0, 10));
+    let bar = Panel::bottom("save-settings")
+        .frame(frame)
+        .resizable(false)
+        .show_separator_line(false);
+    let mut shown = dirty;
+    bar.show_collapsible(ui, &mut shown, |ui| {
+        if !dirty {
+            ui.disable();
+        }
         widgets::sides(
             ui,
             |ui| {
@@ -235,7 +246,7 @@ fn you(ui: &mut Ui, draft: &mut Draft) {
         "Sample rate in Hz",
         "Look it up in FL Studio under Options, Audio settings. FL Studio does not tell other programs.",
         error,
-        |ui| widgets::text_box(ui, &mut draft.sample_rate, "48000", 6),
+        |ui| widgets::number_box(ui, &mut draft.sample_rate, "48000", 6),
     );
     let error = draft.buffer_error();
     widgets::field(
@@ -243,7 +254,7 @@ fn you(ui: &mut Ui, draft: &mut Draft) {
         "Buffer length in samples",
         "In the same FL Studio window.",
         error,
-        |ui| widgets::text_box(ui, &mut draft.buffer_size, "512", 6),
+        |ui| widgets::number_box(ui, &mut draft.buffer_size, "512", 6),
     );
 }
 
@@ -269,7 +280,7 @@ fn rooms(ui: &mut Ui, draft: &mut Draft) {
         "Network port (UDP)",
         "Used when you host. The usual value is 47820.",
         error,
-        |ui| widgets::text_box(ui, &mut draft.port, "47820", 5),
+        |ui| widgets::number_box(ui, &mut draft.port, "47820", 5),
     );
 }
 
@@ -277,8 +288,7 @@ fn live_sync(ui: &mut Ui, draft: &mut Draft) {
     let config = &mut draft.config;
     widgets::card_heading(ui, "Live sync", "");
     ui.label(theme::small("What to sync"));
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+    widgets::choices(ui, |ui| {
         for group in ParamGroup::ALL {
             let on = config.sync_groups.contains(&group);
             let button = Btn::new(group.label()).small().selected(on);
@@ -346,20 +356,17 @@ fn live_notes(ui: &mut Ui, cx: &Cx<'_>, draft: &mut Draft) {
         problem,
         |ui| {
             let shown = config.keyboard.as_deref().unwrap_or(NOBODY).to_owned();
-            ComboBox::from_id_salt("keyboard")
-                .width(260.0_f32.min(ui.available_width()))
-                .truncate()
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut config.keyboard, None, NOBODY);
-                    for name in &cx.snap.keyboard.found {
-                        ui.selectable_value(&mut config.keyboard, Some(name.clone()), name);
-                    }
-                })
-                .response
+            let width = 260.0_f32.min(ui.available_width());
+            widgets::dropdown(ui, "keyboard", width, &shown, |ui| {
+                ui.selectable_value(&mut config.keyboard, None, NOBODY);
+                for name in &cx.snap.keyboard.found {
+                    ui.selectable_value(&mut config.keyboard, Some(name.clone()), name);
+                }
+            })
         },
     );
-    if config.keyboard.is_some() {
+    let chosen = config.keyboard.is_some();
+    motion::reveal(ui, "plays-here", chosen, |ui| {
         widgets::switch(
             ui,
             &mut config.keyboard_plays_here,
@@ -368,7 +375,7 @@ fn live_notes(ui: &mut Ui, cx: &Cx<'_>, draft: &mut Draft) {
         .on_hover_text(
             "While MixerLink listens to the keyboard, FL Studio usually cannot. So MixerLink plays the notes there, on the selected channel. FL Studio must be linked.",
         );
-    }
+    });
 }
 
 fn look(ui: &mut Ui, draft: &mut Draft) {
@@ -376,15 +383,12 @@ fn look(ui: &mut Ui, draft: &mut Draft) {
     widgets::card_heading(ui, "Appearance", "");
     widgets::switch(ui, &mut config.high_contrast, "High contrast");
     widgets::field(ui, "Size of text and buttons", "", None, |ui| {
-        ComboBox::from_id_salt("scale")
-            .width(110.0)
-            .selected_text(format!("{} %", config.ui_scale_percent))
-            .show_ui(ui, |ui| {
-                for scale in SCALES {
-                    ui.selectable_value(&mut config.ui_scale_percent, scale, format!("{scale} %"));
-                }
-            })
-            .response
+        let shown = format!("{} %", config.ui_scale_percent);
+        widgets::dropdown(ui, "scale", 110.0, &shown, |ui| {
+            for scale in SCALES {
+                ui.selectable_value(&mut config.ui_scale_percent, scale, format!("{scale} %"));
+            }
+        })
     });
 }
 
@@ -436,7 +440,7 @@ fn received_files(ui: &mut Ui, cx: &mut Cx<'_>, draft: &mut Draft) {
         "Largest file in MB",
         "Bigger offers cannot be accepted.",
         error,
-        |ui| widgets::text_box(ui, &mut draft.max_file, "500", 4),
+        |ui| widgets::number_box(ui, &mut draft.max_file, "500", 4),
     );
     let error = draft.quota_error();
     widgets::field(
@@ -444,7 +448,7 @@ fn received_files(ui: &mut Ui, cx: &mut Cx<'_>, draft: &mut Draft) {
         "Space for all received files in MB",
         "MixerLink stops accepting files when this is full.",
         error,
-        |ui| widgets::text_box(ui, &mut draft.quota, "10240", 7),
+        |ui| widgets::number_box(ui, &mut draft.quota, "10240", 7),
     );
 }
 
@@ -515,11 +519,6 @@ fn shared_data(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
         } else {
             "Show data"
         };
-        let chevron = if state.show_shared {
-            Icon::ChevronUp
-        } else {
-            Icon::ChevronDown
-        };
         let known = state
             .shared
             .as_ref()
@@ -530,38 +529,40 @@ fn shared_data(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
             state.shared = Some((Arc::clone(manifest), lines));
         }
         widgets::row(ui, |ui| {
-            if ui.add(Btn::new(label).icon(chevron)).clicked() {
+            if ui.add(Btn::new(label).chevron(state.show_shared)).clicked() {
                 state.show_shared = !state.show_shared;
             }
             if let Some((_, lines)) = &state.shared
                 && ui
-                    .add(Btn::new("Copy data").icon(Icon::Copy).quiet())
+                    .add(Btn::new("Copy data").icon(Icon::Copy).confirms().quiet())
                     .clicked()
             {
                 cx.copy(ui, "Shared data", lines.join("\n"));
             }
             ui.label(theme::small(format!("{count} plugins")).color(p.muted));
         });
-        let Some((_, lines)) = state.shared.as_ref().filter(|_| state.show_shared) else {
+        let Some((_, lines)) = &state.shared else {
             return;
         };
-        Frame::new()
-            .fill(p.field)
-            .corner_radius(8)
-            .inner_margin(12)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let height = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
-                ScrollArea::both()
-                    .id_salt("shared-data")
-                    .max_height(280.0)
-                    .auto_shrink([false, true])
-                    .show_rows(ui, height, lines.len(), |ui, range| {
-                        for line in lines.get(range).unwrap_or_default() {
-                            ui.add(egui::Label::new(theme::mono(safe(line))).extend());
-                        }
-                    });
-            });
+        motion::reveal(ui, "shared-data-box", state.show_shared, |ui| {
+            Frame::new()
+                .fill(p.field)
+                .corner_radius(theme::RADIUS)
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let height = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
+                    ScrollArea::both()
+                        .id_salt("shared-data")
+                        .max_height(280.0)
+                        .auto_shrink([false, true])
+                        .show_rows(ui, height, lines.len(), |ui, range| {
+                            for line in lines.get(range).unwrap_or_default() {
+                                ui.add(egui::Label::new(theme::mono(safe(line))).extend());
+                            }
+                        });
+                });
+        });
     });
 }
 
@@ -590,7 +591,8 @@ fn devices(ui: &mut Ui, cx: &mut Cx<'_>) {
                 widgets::sides(
                     ui,
                     |ui| {
-                        widgets::person_tag(ui, &name, p.muted, 30.0);
+                        widgets::person_tag(ui, &name, p.muted, 34.0);
+                        ui.add_space(theme::S1);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             widgets::cut(ui, theme::bold(name.as_str()));

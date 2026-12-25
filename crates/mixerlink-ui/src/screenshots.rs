@@ -30,6 +30,7 @@ enum Before {
     Leave,
     Join,
     HighContrast(bool),
+    Greet,
 }
 
 pub struct Walker {
@@ -67,14 +68,23 @@ fn plan() -> Vec<Shot> {
         ("fl-studio", Screen::Link),
         ("settings", Screen::Settings),
     ];
+    // About what a maximized window has on a usual screen; `docs/screenshots` shows these.
+    let docs = [1600.0, 900.0];
     let (large, small) = ([1280.0, 800.0], [960.0, 640.0]);
     for (folder, size, scale) in [
+        ("docs", docs, 1.0),
         ("1280x800", large, 1.0),
         ("960x640", small, 1.0),
         ("scale200", large, 2.0),
     ] {
         for (name, screen) in screens {
-            add(folder, size, scale, name, screen, Before::Nothing, SETTLE);
+            // The buttons under a new person only work after a moment.
+            let wait = if screen == Screen::Home {
+                SETTLE * 2
+            } else {
+                SETTLE
+            };
+            add(folder, size, scale, name, screen, Before::Nothing, wait);
         }
     }
     for (index, (name, screen)) in screens.into_iter().enumerate() {
@@ -86,43 +96,45 @@ fn plan() -> Vec<Shot> {
         add("contrast", large, 1.0, name, screen, before, SETTLE);
     }
     let off = Before::HighContrast(false);
+    let lobby = [("docs", docs), ("1280x800", large), ("960x640", small)];
     add("1280x800", large, 1.0, "home", Screen::Home, off, SETTLE);
+    for (index, (folder, size)) in lobby.into_iter().enumerate() {
+        let before = if index == 0 {
+            Before::Leave
+        } else {
+            Before::Nothing
+        };
+        add(folder, size, 1.0, "lobby", Screen::Home, before, SETTLE);
+    }
+    let guest = [
+        ("live-joined", Screen::Live, Before::Join, 4.0),
+        ("home-joined", Screen::Home, Before::Nothing, 0.7),
+    ];
+    for (name, screen, before, wait) in guest {
+        let wait = Duration::from_secs_f32(wait);
+        add("docs", docs, 1.0, name, screen, before, wait);
+    }
+    for (name, screen, ..) in guest {
+        add(
+            "1280x800",
+            large,
+            1.0,
+            name,
+            screen,
+            Before::Nothing,
+            SETTLE,
+        );
+    }
+    // Last, because the program only opens after its button was pressed.
+    let film = Duration::from_secs(3);
     add(
-        "1280x800",
-        large,
+        "docs",
+        docs,
         1.0,
-        "lobby",
+        "welcome",
         Screen::Home,
-        Before::Leave,
-        SETTLE,
-    );
-    add(
-        "960x640",
-        small,
-        1.0,
-        "lobby",
-        Screen::Home,
-        Before::Nothing,
-        SETTLE,
-    );
-    let joined = Duration::from_secs(4);
-    add(
-        "1280x800",
-        large,
-        1.0,
-        "live-joined",
-        Screen::Live,
-        Before::Join,
-        joined,
-    );
-    add(
-        "1280x800",
-        large,
-        1.0,
-        "home-joined",
-        Screen::Home,
-        Before::Nothing,
-        SETTLE,
+        Before::Greet,
+        film,
     );
     shots
 }
@@ -155,8 +167,9 @@ impl Walker {
                 code: "K7QF-9M2X-TR4B".into(),
             }),
             Before::HighContrast(on) => self.app.force_contrast(on),
+            Before::Greet => self.app.greet(),
         }
-        self.app.hide_messages = shot.name.starts_with("1280x800");
+        self.app.hide_messages = shot.name.starts_with("docs") || shot.name.starts_with("1280x800");
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

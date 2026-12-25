@@ -2621,6 +2621,7 @@ dependencies = [
  "rfd",
  "serde_json",
  "tracing",
+ "winreg",
  "winresource",
 ]
 

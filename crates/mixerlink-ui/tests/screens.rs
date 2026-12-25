@@ -14,7 +14,7 @@ use mixerlink_proto::manifest::{PluginFormat, PluginKind};
 use mixerlink_proto::path_rules::SafeRelPath;
 use mixerlink_proto::{DeviceId, PeerId, Text};
 use mixerlink_ui::app::{App, Screen};
-use mixerlink_ui::theme;
+use mixerlink_ui::{motion, theme};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -48,6 +48,11 @@ struct Window {
 
 impl Window {
     fn sized(snapshot: AppSnapshot, screen: Screen, size: [f32; 2]) -> Self {
+        // Longer than any animation, so each frame shows the finished picture.
+        Self::with_frames_of(0.25, snapshot, screen, size)
+    }
+
+    fn with_frames_of(seconds: f32, snapshot: AppSnapshot, screen: Screen, size: [f32; 2]) -> Self {
         let recorder = Arc::new(Recorder {
             snapshot: Mutex::new(Arc::new(snapshot)),
             commands: Mutex::default(),
@@ -55,6 +60,7 @@ impl Window {
         let backend: Arc<dyn Backend> = recorder.clone();
         let harness = Harness::builder()
             .with_size(size)
+            .with_step_dt(seconds)
             .allow_missing_glyphs()
             .with_context_setup(|ctx| {
                 // The fonts built into egui, so the tests do not depend on the PC.
@@ -89,6 +95,18 @@ impl Window {
         self.settle();
     }
 
+    /// What the program does at its start when Windows is set to show no animations.
+    fn stop_animations(&self) {
+        motion::set_enabled(&self.harness.ctx, false);
+        theme::apply(&self.harness.ctx, false);
+    }
+
+    /// Whether the window only waits for something to happen, instead of drawing on and on.
+    fn rests(&self) -> bool {
+        let root = &self.harness.output().viewport_output[&egui::ViewportId::ROOT];
+        root.repaint_delay > Duration::from_secs(1)
+    }
+
     fn shows(&self, text: &str) -> bool {
         self.harness
             .query_all_by_label_contains(text)
@@ -110,7 +128,10 @@ impl Window {
     }
 }
 
-const SIZES: [[f32; 2]; 4] = [
+const SIZES: [[f32; 2]; 6] = [
+    // Maximized on usual screens.
+    [2048.0, 1104.0],
+    [1536.0, 816.0],
     [1280.0, 800.0],
     [960.0, 640.0],
     // 960 x 640 and 1280 x 800 at a 200 % scale.
@@ -137,6 +158,18 @@ fn check_width(window: &Window, screen: Screen, size: [f32; 2]) {
     }
 }
 
+/// The demo's data as somebody sees it who is a guest, or in no room at all.
+fn demo_in(phase: Phase) -> AppSnapshot {
+    let mut snapshot = demo();
+    snapshot.phase = phase;
+    snapshot.pending.clear();
+    if phase == Phase::Idle {
+        snapshot.room = None;
+        snapshot.peers.clear();
+    }
+    snapshot
+}
+
 fn draw_everywhere(snapshot: &AppSnapshot) {
     for size in SIZES {
         for screen in Screen::ALL {
@@ -149,6 +182,12 @@ fn draw_everywhere(snapshot: &AppSnapshot) {
 #[test]
 fn every_screen_draws_demo_data() {
     draw_everywhere(&demo());
+    for size in SIZES {
+        for phase in [Phase::Idle, Phase::Joined, Phase::Reconnecting] {
+            let window = Window::sized(demo_in(phase), Screen::Home, size);
+            check_width(&window, Screen::Home, size);
+        }
+    }
     for screen in Screen::ALL {
         assert!(Window::open(demo(), screen).shows("DEMO"));
     }
@@ -389,6 +428,107 @@ fn closing_the_room_asks_first() {
 }
 
 #[test]
+fn a_dialog_that_fades_away_is_not_in_the_way() {
+    let mut window = Window::with_frames_of(0.02, demo(), Screen::Home, [960.0, 640.0]);
+    window.harness.run_steps(20);
+    window.click("Close room");
+    window.harness.run_steps(20);
+    let dialog = window.harness.get_by_label("Cancel").rect();
+    window.click("Cancel");
+    // Now its picture still fades, but the page below already takes the click.
+    assert!(!window.rests() && !window.shows("Close the room?"));
+    let below = window.harness.get_by_label("Copy invite").rect();
+    assert!((below.center().y - dialog.center().y).abs() < 200.0);
+    window.click("Copy invite");
+    assert!(window.shows("Invite copied"));
+    assert!(window.take().is_empty());
+}
+
+/// Things that slide away are still drawn for a moment, but a second click does nothing.
+#[test]
+fn what_slides_away_takes_no_clicks() {
+    let mut window = Window::with_frames_of(0.02, demo(), Screen::Settings, [1280.0, 1600.0]);
+    window.harness.run_steps(20);
+    window.click("High contrast");
+    window.harness.run_steps(20);
+    let save = window.harness.get_by_label("Save settings").rect().center();
+    let press = |window: &mut Window| {
+        for pressed in [true, false] {
+            window.harness.event(egui::Event::PointerButton {
+                pos: save,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        window.harness.run_steps(2);
+    };
+    window.harness.hover_at(save);
+    window.harness.run_steps(2);
+    window.take();
+    press(&mut window);
+    assert_eq!(window.take().len(), 1);
+    assert!(
+        window.shows("Save settings"),
+        "it is gone too early to test"
+    );
+    press(&mut window);
+    assert!(window.take().is_empty());
+    window.harness.run_steps(20);
+    assert!(!window.shows("Save settings"));
+}
+
+/// MixerLink runs next to FL Studio for hours, so it may not keep the PC busy.
+#[test]
+fn every_screen_comes_to_rest() {
+    let (alone, guest) = (demo_in(Phase::Idle), demo_in(Phase::Joined));
+    for snapshot in [demo(), alone, guest, AppSnapshot::default()] {
+        for screen in Screen::ALL {
+            for size in [[1280.0, 1600.0], [2048.0, 1104.0]] {
+                let mut window = Window::sized(snapshot.clone(), screen, size);
+                window.settle();
+                assert!(window.rests(), "{screen:?} in {:?}", snapshot.phase);
+            }
+        }
+    }
+    let mut window = Window::open(demo(), Screen::Home);
+    for tab in [
+        "Files, 2 waiting",
+        "Settings",
+        "Setup match",
+        "Live session",
+    ] {
+        window.click(tab);
+        window.settle();
+        assert!(window.rests(), "{tab}");
+    }
+}
+
+/// With "Animation effects" switched off in Windows, everything is in place at once.
+#[test]
+fn without_animations_nothing_moves() {
+    let mut waiting = demo();
+    waiting.phase = Phase::Connecting;
+    for (snapshot, moves) in [(demo(), false), (waiting, true)] {
+        let mut window = Window::with_frames_of(0.02, snapshot, Screen::Home, [1280.0, 800.0]);
+        window.harness.run_steps(80);
+        assert_eq!(window.rests(), !moves);
+        window.stop_animations();
+        window.harness.run_steps(2);
+        assert!(window.rests());
+    }
+    let mut window = Window::with_frames_of(0.02, demo(), Screen::Home, [1280.0, 800.0]);
+    window.stop_animations();
+    window.harness.run_steps(80);
+    window.click("Close room");
+    assert!(window.rests() && window.shows("Close the room?"));
+    window.click("Cancel");
+    assert!(window.rests() && !window.shows("Close the room?"));
+    window.click("Settings");
+    assert!(window.rests() && window.shows("Settings and privacy"));
+}
+
+#[test]
 fn creating_and_joining() {
     let mut snapshot = demo();
     let invite = snapshot.room.take().unwrap().invite.unwrap();
@@ -545,15 +685,116 @@ fn notices_can_be_dismissed() {
     ));
 }
 
+const START: &str = "Let's make music";
+
+#[test]
+fn the_welcome_page_leads_into_the_program() {
+    for size in SIZES {
+        let mut window = Window::sized(demo(), Screen::Home, size);
+        window.harness.state_mut().greet();
+        window.harness.run_steps(40);
+        assert!(window.shows(START) && window.shows("MixerLink"), "{size:?}");
+        assert!(window.rests(), "{size:?}");
+        check_width(&window, Screen::Home, size);
+        // Nothing of the program can be reached before the start.
+        assert!(!window.shows("Close room") && !window.shows("Settings"));
+        window
+            .harness
+            .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num6);
+        window.settle();
+        assert_eq!(window.harness.state().screen, Screen::Home);
+
+        window.click(START);
+        assert!(!window.shows(START) && window.shows("Settings"), "{size:?}");
+        window.harness.run_steps(20);
+        assert!(window.rests(), "{size:?}");
+        assert!(window.take().is_empty());
+    }
+}
+
+/// Somebody in a hurry does not have to wait for the pictures.
+#[test]
+fn the_start_button_works_at_once() {
+    let mut window = Window::with_frames_of(0.01, demo(), Screen::Home, [1280.0, 800.0]);
+    window.harness.state_mut().greet();
+    window.settle();
+    window.click(START);
+    // The tile is still on its way, and the program below can already be used.
+    assert!(!window.rests());
+    window.click("Files, 2 waiting");
+    assert!(window.shows("Offered to you"));
+
+    let mut window = Window::sized(demo(), Screen::Home, [1280.0, 800.0]);
+    window.harness.state_mut().greet();
+    window.settle();
+    window.harness.key_press(egui::Key::Enter);
+    window.settle();
+    assert!(!window.shows(START) && window.shows("Close room"));
+
+    let mut window = Window::sized(demo(), Screen::Home, [1280.0, 800.0]);
+    window.stop_animations();
+    window.harness.state_mut().greet();
+    window.harness.run_steps(2);
+    assert!(window.shows(START));
+    window.settle();
+    assert!(window.rests());
+    window.click(START);
+    assert!(window.rests() && !window.shows(START));
+}
+
+#[test]
+fn home_fills_a_large_window_and_leads_everywhere() {
+    for size in [[2048.0, 1104.0], [1536.0, 816.0], [2560.0, 1400.0]] {
+        for (phase, last) in [
+            (Phase::Hosting, "Edits: "),
+            (Phase::Joined, "Edits: "),
+            (Phase::Idle, "Finish the setup"),
+        ] {
+            let mut snapshot = demo_in(phase);
+            snapshot.demo = true;
+            let mut window = Window::sized(snapshot, Screen::Home, size);
+            window.settle();
+            let mut nodes = window.harness.query_all_by_label_contains(last);
+            let bottom = nodes.next().expect(last).rect().bottom();
+            // Everything can be seen without scrolling, and hardly any space is left.
+            assert!(bottom <= size[1] - 27.0, "{phase:?} {size:?}: {bottom}");
+            if phase != Phase::Idle {
+                assert!(bottom >= size[1] - 32.0, "{phase:?} {size:?}: {bottom}");
+            }
+        }
+    }
+    for (tile, page) in [
+        ("FL Studio: Linked", "FL Studio link"),
+        ("Setup match: ", "Name rules"),
+        ("Files: 2 waiting", "Offered to you"),
+        ("Edits: ", "Undo last remote edit"),
+        ("Show all", "Undo last remote edit"),
+    ] {
+        let mut window = Window::sized(demo(), Screen::Home, [2048.0, 1104.0]);
+        let mut nodes = window.harness.query_all_by_label_contains(tile);
+        nodes.next().expect(tile).click();
+        drop(nodes);
+        window.settle();
+        assert!(window.shows(page), "{tile}");
+        assert!(window.take().is_empty());
+    }
+}
+
 #[test]
 fn without_an_engine_the_demo_still_starts() {
     let mut harness = Harness::builder()
         .with_size([1280.0, 800.0])
+        .allow_missing_glyphs()
         .with_context_setup(|ctx| {
             theme::install_fonts(ctx, false);
             theme::apply(ctx, false);
         })
-        .build_eframe(|cc| App::new(&cc.egui_ctx, Err("Not linked yet.".into())));
+        .build_eframe(|cc| {
+            let mut app = App::new(&cc.egui_ctx, Err("Not linked yet.".into()));
+            // The problem is more urgent than a welcome.
+            app.greet();
+            app
+        });
     harness.run_steps(3);
     harness.get_by_label("Not linked yet.");
     harness.get_by_label("Explore demo").click();
