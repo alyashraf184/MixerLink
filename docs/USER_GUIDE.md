@@ -10,7 +10,8 @@ First do the [setup](SETUP_WINDOWS.md).
 1. **Save your project under a new name.** Live edits change your open project. A copy is the best protection.
 2. Everybody opens the **same project**. MixerLink sends "mixer track 7, volume 80%", not the sound itself. If track 7 is something
    else for the other person, the edit makes no sense there.
-3. Start loopMIDI, FL Studio and MixerLink.
+3. Start loopMIDI, FL Studio and MixerLink. Press **Let's make music** on the welcome page.
+4. Look at **Is this PC ready?** on the Home page. If a step needs attention, **Finish the setup** leads you to it.
 
 No second computer? Try the [demo mode](../README.md#try-the-demo) first. Everything in it is made up.
 
@@ -30,6 +31,9 @@ No second computer? Try the [demo mode](../README.md#try-the-demo) first. Everyt
 3. If the room's values differ from your project, MixerLink tells you how many controls would change. The room's values are not written before you
    answer: take them, or keep yours and follow only new changes. New edits made in the room are written as they arrive. If
    you do not know the host well, switch on **Preview only** first.
+
+While you are in a room, Home shows the latest edits, who is there, and four tiles: the link to FL Studio, how well your setups match,
+files that wait for you, and the number of edits. Click a tile to open the page about it.
 
 If the host leaves, the room closes. If your connection drops, MixerLink tries to reconnect.
 
@@ -146,6 +150,9 @@ Inspector when you only want to watch.
 on in the settings, and a role that may send edits. "Rejected" in the activity list means the other project has something else in that place.
 
 **Why does a knob jump back?** Somebody else moved it a moment later. The last move wins.
+
+**Can I turn off the animations?** Yes, in Windows: Settings > Accessibility > Visual effects > Animation effects. MixerLink follows that
+setting the next time it starts.
 
 **How do I report a problem?** Export the support log in the app, read it, and attach it to a GitHub issue. For a security problem follow
 [SECURITY.md](../SECURITY.md) instead.

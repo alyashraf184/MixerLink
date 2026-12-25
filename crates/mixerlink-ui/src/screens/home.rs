@@ -1,10 +1,14 @@
 //! Creating and joining rooms, and letting people in.
 
 use crate::app::{Confirm, Cx, Screen, heading, phase_text, role_meaning};
+use crate::brand;
 use crate::icons::Icon;
+use crate::motion;
+use crate::screens::live::{NewRows, status_line};
+use crate::screens::overview::{self, Part, main_and_side};
 use crate::theme::{self, Palette, S1, S2, S3, S4};
 use crate::widgets::{self, Btn, safe};
-use egui::{Color32, ColorImage, ComboBox, Label, TextureHandle, TextureOptions, Ui, Vec2};
+use egui::{Color32, ColorImage, Label, RichText, TextureHandle, TextureOptions, Ui, Vec2};
 use mixerlink_app::api::{AppCommand, DiscoveredRoom, PendingView, Phase, RoomView};
 use mixerlink_proto::compat::Severity;
 use mixerlink_proto::control::Role;
@@ -28,6 +32,13 @@ impl std::fmt::Debug for Qr {
     }
 }
 
+struct Joining {
+    room: RoomId,
+    code: String,
+    /// False while the form folds away.
+    open: bool,
+}
+
 #[derive(Default)]
 pub struct State {
     room_name: Option<String>,
@@ -39,11 +50,12 @@ pub struct State {
     code: String,
     address: String,
     /// The found room whose code is being typed.
-    joining: Option<(RoomId, String)>,
+    joining: Option<Joining>,
     answers: HashMap<DeviceId, (Role, bool)>,
     /// Place of each waiting person in the list, and since when.
     places: HashMap<DeviceId, (usize, f64)>,
     qr: Option<Qr>,
+    rows: NewRows,
 }
 
 impl std::fmt::Debug for State {
@@ -57,7 +69,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
     match cx.snap.phase {
         Phase::Idle => lobby(ui, cx, state),
         Phase::Hosting => hosting(ui, cx, state),
-        Phase::Joined | Phase::Reconnecting => joined(ui, cx),
+        Phase::Joined | Phase::Reconnecting => joined(ui, cx, state),
         Phase::Opening | Phase::Connecting | Phase::WaitingForApproval => progress(ui, cx),
     }
 }
@@ -71,35 +83,74 @@ fn lobby(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
         "Open a room for your collaborators on this network, or join theirs.",
         |_| {},
     );
-    widgets::grid(ui, 340.0, 2, |ui, index| {
-        widgets::card(ui, |ui| {
-            if index == 0 {
-                create_form(ui, cx, state);
-            } else {
-                join_form(ui, cx, state);
-            }
-        });
+    ui.add_space(S1);
+    let wide = is_wide(ui);
+    let count = if wide { 3 } else { 2 };
+    widgets::card_grid(ui, "start", 340.0, count, |ui, index| match index {
+        0 => create_form(ui, cx, state),
+        1 => join_form(ui, cx, state),
+        _ => found_rooms(ui, cx, state),
     });
-    widgets::card(ui, |ui| found_rooms(ui, cx, state));
-    if !cx.snap.demo {
-        ui.add_space(S1);
-        widgets::card(ui, |ui| {
-            widgets::sides(
-                ui,
-                |ui| {
-                    ui.vertical(|ui| {
-                        ui.label(theme::card_title("New here?"));
-                        widgets::muted(ui, "Look around with made-up people, plugins and files.");
-                    });
-                },
-                |ui| {
-                    if ui.add(Btn::new("Explore demo").icon(Icon::Play)).clicked() {
-                        *cx.demo_wanted = true;
-                    }
-                },
-            );
+    if wide {
+        main_and_side(ui, "before", 300.0, |ui, part, height| {
+            if part == Part::Main {
+                return overview::how_it_works(ui, height);
+            }
+            if cx.snap.demo {
+                return overview::ready(ui, cx, height);
+            }
+            // The offer stands at the bottom, as high as it was in the last frame.
+            let id = ui.scope_id().with("offer");
+            let offer = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(90.0);
+            let ready = overview::ready(ui, cx, height - offer);
+            let top = ui.cursor().top();
+            explore_demo(ui, cx);
+            let used = ui.cursor().top() - top;
+            ui.data_mut(|d| d.insert_temp(id, used));
+            ready + used
         });
+        return;
     }
+    main_and_side(ui, "rooms", 200.0, |ui, part, height| {
+        if part == Part::Side {
+            return overview::ready(ui, cx, height);
+        }
+        let top = ui.cursor().top();
+        let fill = Palette::of(ui).card;
+        let natural = widgets::card_down_to(ui, top + height, fill, |ui, _| {
+            found_rooms(ui, cx, state);
+            0.0
+        });
+        natural - top
+    });
+    overview::how_it_works(ui, 0.0);
+    if !cx.snap.demo {
+        explore_demo(ui, cx);
+    }
+}
+
+/// Room for three columns of cards.
+fn is_wide(ui: &Ui) -> bool {
+    ui.available_width() >= 1240.0
+}
+
+fn explore_demo(ui: &mut Ui, cx: &mut Cx<'_>) {
+    widgets::card(ui, |ui| {
+        widgets::sides(
+            ui,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.label(theme::card_title("New here?"));
+                    widgets::muted(ui, "Look around with made-up people, plugins and files.");
+                });
+            },
+            |ui| {
+                if ui.add(Btn::new("Explore demo").icon(Icon::Play)).clicked() {
+                    *cx.demo_wanted = true;
+                }
+            },
+        );
+    });
 }
 
 fn port_error(text: &str) -> Option<&'static str> {
@@ -128,27 +179,20 @@ fn create_form(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
         role_picker(ui, "guest-role", role, 150.0)
     });
     let port = state.port.get_or_insert_with(|| config.port.to_string());
-    let chevron = if state.advanced {
-        Icon::ChevronUp
-    } else {
-        Icon::ChevronDown
-    };
-    if ui
-        .add(Btn::new("Advanced").icon(chevron).quiet().small())
-        .clicked()
-    {
+    let port_problem = port_error(port);
+    let advanced = state.advanced || port_problem.is_some();
+    if widgets::hanging(ui, Btn::new("Advanced").chevron(advanced)).clicked() {
         state.advanced = !state.advanced;
     }
-    let port_problem = port_error(port);
-    if state.advanced || port_problem.is_some() {
+    motion::reveal(ui, "advanced", advanced, |ui| {
         widgets::field(
             ui,
             "Network port (UDP)",
             "Change this only if another program already uses it.",
             port_problem,
-            |ui| widgets::text_box(ui, port, "47820", 5),
+            |ui| widgets::number_box(ui, port, "47820", 5),
         );
-    }
+    });
     ui.add_space(S1);
     let ready = name_error.is_none() && port_problem.is_none();
     if ui
@@ -169,24 +213,35 @@ fn join_form(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
         "Join a room",
         "Ask the host for an invite or a room code.",
     );
-    widgets::row(ui, |ui| {
-        if ui
-            .add(Btn::new("Invite").small().selected(!state.by_address))
-            .clicked()
-        {
-            state.by_address = false;
-        }
-        if ui
-            .add(
-                Btn::new("Code and address")
-                    .small()
-                    .selected(state.by_address),
-            )
-            .clicked()
-        {
-            state.by_address = true;
-        }
+    let ways = ["Invite", "Code and address"];
+    if let Some(way) = widgets::segments(ui, "way", &ways, usize::from(state.by_address)) {
+        state.by_address = way == 1;
+    }
+    ui.scope(|ui| {
+        let id = ui.scope_id().with(("way", state.by_address));
+        ui.multiply_opacity(motion::appear(ui.ctx(), id, motion::MOVE));
+        join_fields(ui, cx, state);
     });
+    let name = safe(&cx.snap.config.display_name);
+    ui.add_space(S1);
+    widgets::sides(
+        ui,
+        |ui| {
+            let colour = Palette::of(ui).muted;
+            widgets::cut(
+                ui,
+                theme::small(format!("Others will see you as {name}")).color(colour),
+            );
+        },
+        |ui| {
+            if widgets::hanging_right(ui, Btn::new("Change name")).clicked() {
+                *cx.go = Screen::Settings;
+            }
+        },
+    );
+}
+
+fn join_fields(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
     if state.by_address {
         let code_ok = RoomCode::parse(&state.code).is_ok();
         let code_error = (!code_ok && !state.code.trim().is_empty())
@@ -228,23 +283,6 @@ fn join_form(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
             cx.send(AppCommand::JoinInvite(text));
         }
     }
-    let name = safe(&cx.snap.config.display_name);
-    ui.add_space(S1);
-    widgets::sides(
-        ui,
-        |ui| {
-            let colour = Palette::of(ui).muted;
-            widgets::cut(
-                ui,
-                theme::small(format!("Others will see you as {name}")).color(colour),
-            );
-        },
-        |ui| {
-            if ui.add(Btn::new("Change name").quiet().small()).clicked() {
-                *cx.go = Screen::Settings;
-            }
-        },
-    );
 }
 
 /// Accepts `192.168.1.20`, `192.168.1.20:47820` and the IPv6 forms.
@@ -275,10 +313,14 @@ fn found_rooms(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
 
 fn found_room(ui: &mut Ui, out: &mut Vec<AppCommand>, state: &mut State, room: &DiscoveredRoom) {
     let p = Palette::of(ui);
+    // A room that was just found fades in.
+    let seen = motion::appear(ui.ctx(), ui.scope_id().with("seen"), motion::MOVE);
+    ui.multiply_opacity(seen);
     widgets::sides(
         ui,
         |ui| {
-            widgets::icon(ui, Icon::People, 20.0, p.muted);
+            widgets::icon(ui, Icon::People, 22.0, p.accent);
+            ui.add_space(S1);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 widgets::cut(ui, theme::bold(safe(&room.name)));
@@ -300,14 +342,29 @@ fn found_room(ui: &mut Ui, out: &mut Vec<AppCommand>, state: &mut State, room: &
                 )
                 .on_hover_text("Both sides need the same MixerLink version. Update the older one.");
             } else if ui.add(Btn::new("Join")).clicked() {
-                state.joining = Some((room.id, String::new()));
+                state.joining = Some(Joining {
+                    room: room.id,
+                    code: String::new(),
+                    open: true,
+                });
             }
         },
     );
-    let Some((_, code)) = state.joining.as_mut().filter(|(id, _)| *id == room.id) else {
-        return;
-    };
-    let mut close = false;
+    let here = state.joining.as_mut().filter(|j| j.room == room.id);
+    let open = here.as_ref().is_some_and(|j| j.open);
+    let shown = motion::reveal(ui, "code", open, |ui| {
+        if let Some(joining) = here {
+            code_form(ui, out, joining);
+        }
+    });
+    let folded = shown.is_none() && !open;
+    if folded && state.joining.as_ref().is_some_and(|j| j.room == room.id) {
+        state.joining = None;
+    }
+}
+
+fn code_form(ui: &mut Ui, out: &mut Vec<AppCommand>, joining: &mut Joining) {
+    let code = &mut joining.code;
     let valid = RoomCode::parse(code).is_ok();
     let error = (!valid && code.trim().len() >= 12)
         .then_some("A code has 12 letters and digits, like K7QF-9M2X-TR4B.");
@@ -322,53 +379,46 @@ fn found_room(ui: &mut Ui, out: &mut Vec<AppCommand>, state: &mut State, room: &
             .add_enabled(valid, Btn::new("Join room").icon(Icon::Send).primary())
             .clicked()
         {
+            // Taken out, not copied: the form still folds away and must not keep the code.
+            let code = std::mem::take(code);
             out.push(AppCommand::JoinDiscovered {
-                room: room.id,
+                room: joining.room,
                 code: code.trim().to_owned(),
             });
-            close = true;
+            joining.open = false;
         }
         if ui.add(Btn::new("Cancel").quiet()).clicked() {
-            close = true;
+            joining.open = false;
         }
     });
-    if close {
-        state.joining = None;
-    }
+    ui.add_space(S1);
 }
 
 fn progress(ui: &mut Ui, cx: &mut Cx<'_>) {
-    let p = Palette::of(ui);
-    let (icon, detail) = match cx.snap.phase {
+    // The two rings of the logo come closer with every step towards the room.
+    let (apart, detail) = match cx.snap.phase {
         Phase::WaitingForApproval => (
-            Icon::Clock,
+            0.45,
             "The room code was right. The host now decides whether to let you in.",
         ),
-        Phase::Connecting => (
-            Icon::Plug,
-            "Looking for the host and checking the room code.",
-        ),
-        _ => (Icon::Home, "Preparing an encrypted room on this PC."),
+        Phase::Connecting => (1.0, "Looking for the host and checking the room code."),
+        _ => (1.0, "Preparing an encrypted room on this PC."),
     };
-    ui.add_space(S4 * 3.0);
+    let apart = motion::glide(ui.ctx(), ui.scope_id().with("apart"), apart, motion::TURN);
+    ui.add_space((ui.ctx().content_rect().height() * 0.12).min(110.0));
     ui.vertical_centered(|ui| {
         ui.set_max_width(440.0);
-        widgets::card(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(S2);
-                widgets::icon(ui, icon, 36.0, p.accent);
-                ui.label(theme::card_title(phase_text(cx.snap.phase)));
-                widgets::muted(ui, detail);
-                if let (Phase::WaitingForApproval, Some(me)) = (cx.snap.phase, cx.snap.my_device) {
-                    widgets::muted(ui, format!("Your device number: {}", me.code()));
-                }
-                ui.add_space(S2);
-                if ui.add(Btn::new("Cancel").icon(Icon::Cross)).clicked() {
-                    cx.send(AppCommand::LeaveRoom);
-                }
-                ui.add_space(S1);
-            });
-        });
+        brand::waiting(ui, 108.0, apart);
+        ui.add_space(S4);
+        ui.add(Label::new(theme::page_title(phase_text(cx.snap.phase))).wrap());
+        widgets::muted(ui, detail);
+        if let (Phase::WaitingForApproval, Some(me)) = (cx.snap.phase, cx.snap.my_device) {
+            widgets::muted(ui, format!("Your device number: {}", me.code()));
+        }
+        ui.add_space(S3);
+        if ui.add(Btn::new("Cancel").icon(Icon::Cross)).clicked() {
+            cx.send(AppCommand::LeaveRoom);
+        }
     });
 }
 
@@ -406,85 +456,118 @@ fn hosting(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
             "Everyone is disconnected. Files that are still being sent will stop.",
         );
     });
-    widgets::grid(ui, 380.0, 2, |ui, index| {
+    ui.add_space(S1);
+    let p = Palette::of(ui);
+    let code_card = if p.outlined() { p.card } else { p.accent_fill };
+    let wide = is_wide(ui);
+    let count = if wide { 3 } else { 2 };
+    widgets::level(ui, "hosting", 380.0, count, |ui, index, bottom| {
         if index == 0 {
-            if let Some(room) = &cx.snap.room {
-                widgets::card(ui, |ui| invite_card(ui, cx, state, room));
-            }
-        } else {
-            widgets::card(ui, |ui| approvals(ui, cx, state));
-            widgets::card(ui, |ui| people(ui, cx));
+            return widgets::card_down_to(ui, bottom, code_card, |ui, end| match &cx.snap.room {
+                Some(room) => invite(ui, cx, state, room, end),
+                None => 0.0,
+            });
         }
+        if index == 2 {
+            return people_card(ui, cx, true, bottom);
+        }
+        if wide {
+            return widgets::card_down_to(ui, bottom, p.card, |ui, _| {
+                approvals(ui, cx, state);
+                0.0
+            });
+        }
+        widgets::card(ui, |ui| approvals(ui, cx, state));
+        people_card(ui, cx, false, bottom)
+    });
+    main_and_side(ui, "session", 260.0, |ui, part, height| match part {
+        Part::Main => overview::activity(ui, cx, &mut state.rows, height),
+        Part::Side => overview::glance(ui, cx, height),
     });
 }
 
-fn invite_card(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State, room: &RoomView) {
-    widgets::card_heading(
-        ui,
-        "Invite people",
-        "The code is the key to your room. Share it only with people you want to work with.",
+fn people_card(ui: &mut Ui, cx: &mut Cx<'_>, detailed: bool, bottom: f32) -> f32 {
+    let fill = Palette::of(ui).card;
+    widgets::card_down_to(ui, bottom, fill, |ui, _| {
+        people(ui, cx, detailed);
+        0.0
+    })
+}
+
+/// The room code is what a host came for, so it stands on the orange of the logo.
+/// The QR code grows down to `end`. Returns how much it grew.
+fn invite(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State, room: &RoomView, end: f32) -> f32 {
+    let p = Palette::of(ui);
+    let ink = if p.outlined() { p.text } else { p.on_accent };
+    ui.visuals_mut().override_text_color = Some(ink);
+    ui.label(theme::card_title("Invite people"));
+    ui.add(
+        Label::new(
+            "The code is the key to your room. Share it only with people you want to work with.",
+        )
+        .wrap(),
     );
     let Some(code) = room.code.as_ref().map(RoomCode::reveal) else {
-        return;
+        return 0.0;
     };
-    let p = Palette::of(ui);
-    egui::Frame::new()
-        .fill(p.field)
-        .corner_radius(8)
-        // Capitals and digits have nothing below the line, so less space goes there.
-        .inner_margin(egui::Margin {
-            left: 12,
-            right: 12,
-            top: 14,
-            bottom: 6,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.vertical_centered(|ui| {
-                let size = (ui.available_width() / 9.5).clamp(18.0, 34.0);
-                let text = egui::RichText::new(&code).font(egui::FontId::monospace(size));
-                ui.add(Label::new(text.color(p.text)).extend());
-            });
-        });
+    ui.add_space(S2);
+    let size = (ui.available_width() / 9.6).clamp(18.0, 52.0);
+    let text = RichText::new(&code)
+        .font(theme::strong(size))
+        .extra_letter_spacing(size * 0.05);
+    ui.add(Label::new(text).extend());
+    ui.add_space(S2);
     widgets::row(ui, |ui| {
-        if ui
-            .add(Btn::new("Copy code").icon(Icon::Copy).primary())
-            .clicked()
-        {
+        let copy = Btn::new("Copy code").icon(Icon::Copy).primary();
+        if ui.add(copy.on_orange().confirms()).clicked() {
             cx.copy(ui, "Room code", code.clone());
         }
         if let Some(invite) = &room.invite
             && ui
-                .add(Btn::new("Copy invite").icon(Icon::Copy))
+                .add(
+                    Btn::new("Copy invite")
+                        .icon(Icon::Copy)
+                        .on_orange()
+                        .confirms(),
+                )
                 .on_hover_text("The invite holds the code and your address in one text.")
                 .clicked()
         {
             cx.copy(ui, "Invite", invite.clone());
         }
     });
-    ui.add_space(S1);
+    ui.add_space(S4);
+    // The bigger, the easier a phone reads it. The words beside it need some space too.
+    let width = ui.available_width();
+    let smallest = (width * 0.3).clamp(130.0, 156.0);
+    let most = (width - 180.0).clamp(smallest, 300.0);
+    let side = (end - ui.cursor().top()).clamp(smallest, most);
     ui.horizontal_top(|ui| {
         if let Some(texture) = room.invite.as_ref().and_then(|text| qr(ui, state, text)) {
             ui.add(
                 egui::Image::new(&texture)
-                    .fit_to_exact_size(Vec2::splat(156.0))
+                    .fit_to_exact_size(Vec2::splat(side))
+                    .corner_radius(theme::CARD_RADIUS - 4)
                     .alt_text("QR code with the invite"),
             );
-            ui.add_space(S2);
+            ui.add_space(S3);
         }
         ui.vertical(|ui| {
             ui.label(theme::bold("Or scan the invite"));
-            widgets::muted_small(
-                ui,
-                "The QR code holds the same text as Copy invite. Hide it when you stream or share your screen.",
+            ui.add(
+                Label::new(theme::small(
+                    "The QR code holds the same text as Copy invite. Hide it when you stream or share your screen.",
+                ))
+                .wrap(),
             );
-            ui.add_space(S1);
-            ui.label(theme::small("Your address").color(p.text));
+            ui.add_space(S2);
+            ui.label(theme::bold("Your address"));
             for addr in room.addrs.iter().take(4) {
-                widgets::cut(ui, theme::mono(addr.to_string()).color(p.muted));
+                widgets::cut(ui, theme::small(addr.to_string()));
             }
         });
     });
+    side - smallest
 }
 
 /// Black on white with the empty border that scanners need, on every theme.
@@ -571,11 +654,14 @@ fn approval(
     settled: bool,
 ) {
     let p = Palette::of(ui);
+    let seen = motion::appear(ui.ctx(), ui.scope_id().with("seen"), motion::MOVE);
+    ui.multiply_opacity(seen);
     widgets::sides(
         ui,
         |ui| {
             let name = safe(&person.name);
-            widgets::person_tag(ui, &name, p.muted, 34.0);
+            widgets::person_tag(ui, &name, p.accent, 40.0);
+            ui.add_space(S1);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 widgets::cut(ui, theme::bold(name));
@@ -594,6 +680,7 @@ fn approval(
             }
         },
     );
+    ui.add_space(S1);
     if person.name_in_use {
         widgets::row(ui, |ui| {
             widgets::icon(ui, Icon::Warning, 18.0, p.warn);
@@ -635,52 +722,59 @@ fn approval(
 }
 
 pub fn role_picker(ui: &mut Ui, id: &str, role: &mut Role, width: f32) -> egui::Response {
-    ComboBox::from_id_salt(id)
-        .selected_text(role.label())
-        .width(width)
-        .show_ui(ui, |ui| {
-            for choice in GUEST_ROLES {
-                ui.selectable_value(role, choice, choice.label())
-                    .on_hover_text(role_meaning(choice));
-            }
-        })
-        .response
+    let shown = role.label();
+    widgets::dropdown(ui, id, width, shown, |ui| {
+        for choice in GUEST_ROLES {
+            ui.selectable_value(role, choice, choice.label())
+                .on_hover_text(role_meaning(choice));
+        }
+    })
 }
 
 // ---- everybody -------------------------------------------------------------
 
-fn people(ui: &mut Ui, cx: &mut Cx<'_>) {
+/// `detailed` also says how everybody is doing, for windows with enough space.
+fn people(ui: &mut Ui, cx: &mut Cx<'_>, detailed: bool) {
     let p = Palette::of(ui);
-    widgets::sides(
-        ui,
-        |ui| {
-            ui.label(theme::card_title("In the room"));
-        },
-        |ui| {
-            if ui.add(Btn::new("Manage").quiet().small()).clicked() {
-                *cx.go = Screen::Live;
-            }
-        },
-    );
+    let size = if detailed { 40.0 } else { 32.0 };
+    if widgets::card_heading_with(ui, "In the room", Btn::new("Manage")).clicked() {
+        *cx.go = Screen::Live;
+    }
+    if detailed {
+        ui.spacing_mut().item_spacing.y = S3 + 2.0;
+    }
     for peer in &cx.snap.peers {
-        widgets::sides(
-            ui,
-            |ui| {
-                let name = safe(&peer.name);
-                widgets::person_tag(ui, &name, theme::peer_colour(peer.color), 26.0);
-                widgets::cut(ui, name);
-            },
-            |ui| {
-                ui.label(theme::small(peer.role.label()).color(p.muted));
-                if peer.is_me {
-                    ui.label(theme::small("You").color(p.muted));
-                }
-            },
-        );
+        ui.push_id(peer.id, |ui| {
+            let seen = motion::appear(ui.ctx(), ui.scope_id().with("seen"), motion::MOVE);
+            ui.multiply_opacity(seen);
+            widgets::sides(
+                ui,
+                |ui| {
+                    let name = safe(&peer.name);
+                    widgets::person_tag(ui, &name, theme::peer_colour(peer.color), size);
+                    ui.add_space(S1);
+                    if detailed {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            widgets::cut(ui, theme::bold(name));
+                            status_line(ui, peer);
+                        });
+                    } else {
+                        widgets::cut(ui, name);
+                    }
+                },
+                |ui| {
+                    ui.label(theme::small(peer.role.label()).color(p.muted));
+                    if peer.is_me {
+                        ui.label(theme::small("You").color(p.accent));
+                    }
+                },
+            );
+        });
     }
 }
 
-fn joined(ui: &mut Ui, cx: &mut Cx<'_>) {
+fn joined(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
     heading(ui, "You are in", "", |ui| {
         leave_button(
             ui,
@@ -698,19 +792,21 @@ fn joined(ui: &mut Ui, cx: &mut Cx<'_>) {
             |_| {},
         );
     }
-    widgets::grid(ui, 380.0, 2, |ui, index| {
-        widgets::card(ui, |ui| {
-            if index == 0 {
-                next_steps(ui, cx);
-            } else {
-                people(ui, cx);
-            }
-        });
+    ui.add_space(S1);
+    next_steps(ui, cx);
+    let wide = is_wide(ui);
+    main_and_side(ui, "session", 260.0, |ui, part, height| {
+        if part == Part::Main {
+            return overview::activity(ui, cx, &mut state.rows, height);
+        }
+        let top = ui.cursor().top();
+        people_card(ui, cx, wide, top);
+        let used = ui.cursor().top() - top;
+        used + overview::glance(ui, cx, height - used)
     });
 }
 
 fn next_steps(ui: &mut Ui, cx: &mut Cx<'_>) {
-    widgets::card_heading(ui, "Good things to do first", "");
     let steps = [
         (
             Screen::Matrix,
@@ -728,26 +824,18 @@ fn next_steps(ui: &mut Ui, cx: &mut Cx<'_>) {
             "See who changes what, and lock what you want to keep to yourself.",
         ),
     ];
-    for (screen, title, text) in steps {
-        widgets::sides(
-            ui,
-            |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.add(Label::new(theme::bold(title)).wrap());
-                    widgets::muted_small(ui, text);
-                });
-            },
-            |ui| {
-                ui.push_id(title, |ui| {
-                    if ui.add(Btn::new("Open")).clicked() {
-                        *cx.go = screen;
-                    }
-                });
-            },
-        );
-        ui.add_space(S3 - S2);
-    }
+    ui.label(theme::card_title("Good things to do first"));
+    widgets::card_grid(ui, "first", 250.0, steps.len(), |ui, index| {
+        let Some((screen, title, text)) = steps.get(index) else {
+            return;
+        };
+        ui.add(Label::new(theme::bold(format!("{}. {title}", index + 1))).wrap());
+        widgets::muted_small(ui, *text);
+        ui.add_space(S1);
+        if ui.add(Btn::new("Open").icon(screen.icon())).clicked() {
+            *cx.go = *screen;
+        }
+    });
 }
 
 #[cfg(test)]

@@ -2,12 +2,13 @@
 
 use crate::app::{Confirm, Cx, heading, page, role_meaning};
 use crate::icons::{self, Icon};
+use crate::motion;
 use crate::screens::home::role_picker;
-use crate::theme::{self, Palette, S1, S2, S3};
+use crate::theme::{self, Palette, S1, S2, S3, S4, mix};
 use crate::widgets::{self, Btn, safe};
 use egui::{
-    Color32, ComboBox, DragValue, FontId, Label, Rect, ScrollArea, Sense, Stroke, Ui, Vec2,
-    WidgetInfo, pos2, vec2,
+    Color32, DragValue, FontId, Label, Rect, ScrollArea, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2,
+    vec2,
 };
 use mixerlink_app::api::{
     ActivityItem, ActivityKind, AppCommand, EditOutcome, LockTarget, PeerView, Phase,
@@ -19,7 +20,17 @@ use mixerlink_proto::daw::ParamGroup;
 use mixerlink_proto::limits::{MAX_CHANNEL, MAX_MIXER_TRACK, MAX_NOTE};
 use std::collections::HashMap;
 
-const ROW: f32 = 34.0;
+/// Height of a line in the activity list.
+pub const ROW: f32 = 34.0;
+
+/// Notices when lines are added to the activity list.
+#[derive(Debug, Default)]
+pub struct NewRows {
+    /// Time of the newest activity that was drawn.
+    newest_ms: Option<u64>,
+    /// How many rows came in last, and when.
+    arrived: Option<(usize, f64)>,
+}
 
 #[derive(Debug)]
 pub struct State {
@@ -28,6 +39,7 @@ pub struct State {
     lock_number: u16,
     /// What the role menus show while they are open.
     roles: HashMap<PeerId, Role>,
+    rows: NewRows,
 }
 
 impl Default for State {
@@ -37,6 +49,7 @@ impl Default for State {
             lock_channel: false,
             lock_number: 1,
             roles: HashMap::new(),
+            rows: NewRows::default(),
         }
     }
 }
@@ -68,18 +81,19 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
                     if ui.add(Btn::new("Go to Home").primary()).clicked() {
                         *cx.go = crate::app::Screen::Home;
                     }
+                    ui.add_space(S4);
                 });
             });
             return;
         }
         notices(ui, cx);
+        ui.add_space(S1);
         let peers = &cx.snap.peers;
         widgets::grid(ui, 250.0, peers.len(), |ui, index| {
             if let Some(peer) = peers.get(index) {
                 ui.push_id(peer.id, |ui| peer_card(ui, cx, state, peer));
             }
         });
-        ui.add_space(S1);
         if ui.available_width() >= 760.0 {
             let side = 320.0;
             let main = ui.available_width() - side - S3;
@@ -166,25 +180,23 @@ fn peer_card(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State, peer: &PeerView) {
     let p = Palette::of(ui);
     let i_am_host = cx.snap.phase == Phase::Hosting;
     let name = safe(&peer.name);
+    let seen = motion::appear(ui.ctx(), ui.scope_id().with("seen"), motion::MOVE);
+    ui.multiply_opacity(seen);
     widgets::card(ui, |ui| {
         widgets::sides(
             ui,
             |ui| {
-                widgets::person_tag(ui, &name, theme::peer_colour(peer.color), 32.0);
+                widgets::person_tag(ui, &name, theme::peer_colour(peer.color), 42.0);
+                ui.add_space(S1);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     widgets::cut(ui, theme::bold(name.as_str()));
-                    let (icon, colour, word) = peer_status(&p, peer);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = S1;
-                        widgets::icon(ui, icon, 13.0, colour);
-                        widgets::cut(ui, theme::small(word).color(p.muted));
-                    });
+                    status_line(ui, peer);
                 });
             },
             |ui| {
                 if peer.is_me {
-                    widgets::chip(ui, None, "You", p.text);
+                    widgets::chip(ui, None, "You", p.accent);
                 } else if i_am_host {
                     manage_menu(ui, cx, peer, &name);
                 }
@@ -238,12 +250,26 @@ fn peer_card(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State, peer: &PeerView) {
     });
 }
 
+/// How the connection to this person and their FL Studio is doing.
+pub fn status_line(ui: &mut Ui, peer: &PeerView) {
+    let p = Palette::of(ui);
+    let (icon, colour, word) = peer_status(&p, peer);
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 18.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = S1;
+            widgets::icon(ui, icon, 13.0, colour);
+            widgets::cut(ui, theme::small(word).color(p.muted));
+        });
+    });
+}
+
 fn manage_menu(ui: &mut Ui, cx: &mut Cx<'_>, peer: &PeerView, name: &str) {
     let label = format!("Remove or ban {name}");
     let button = ui.add(Btn::new(&label).icon(Icon::More).icon_only().quiet());
-    egui::Popup::menu(&button).show(|ui| {
+    widgets::menu(&button, |ui| {
         if ui
-            .add(Btn::new("Remove from room").icon(Icon::Leave).quiet())
+            .add(Btn::new("Remove from room").icon(Icon::Leave).entry())
             .clicked()
         {
             *cx.confirm = Some(Confirm {
@@ -256,7 +282,12 @@ fn manage_menu(ui: &mut Ui, cx: &mut Cx<'_>, peer: &PeerView, name: &str) {
             ui.close();
         }
         if ui
-            .add(Btn::new("Ban this device").icon(Icon::Blocked).danger())
+            .add(
+                Btn::new("Ban this device")
+                    .icon(Icon::Blocked)
+                    .danger()
+                    .entry(),
+            )
             .clicked()
         {
             *cx.confirm = Some(Confirm {
@@ -288,6 +319,7 @@ fn activity_card(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
             return;
         }
         ui.spacing_mut().item_spacing.y = 0.0;
+        let slide = slide_of_new_rows(ui, &mut state.rows, items);
         let height = (ui.ctx().content_rect().height() - 330.0).clamp(280.0, 620.0);
         ScrollArea::vertical()
             .id_salt("activity")
@@ -301,16 +333,65 @@ fn activity_card(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
                         .checked_sub(index + 1)
                         .and_then(|i| items.get(i));
                     if let Some(item) = item {
-                        activity_row(ui, cx, item);
+                        activity_row(ui, cx, item, &slide, index);
                     }
                 }
             });
     });
 }
 
+/// Where the rows are while new ones push in from the top.
+#[derive(Debug)]
+pub struct Slide {
+    /// Points the rows still have to move down.
+    up: f32,
+    new_rows: usize,
+    /// How strongly the new rows are still marked, from 1 to 0.
+    mark: f32,
+}
+
+pub fn slide_of_new_rows(ui: &Ui, state: &mut NewRows, items: &[ActivityItem]) -> Slide {
+    const MOST: usize = 6;
+    const MARKED: f32 = 0.9;
+    let ctx = ui.ctx();
+    let now = ui.input(|i| i.time);
+    let newest = items.last().map(|item| item.at_unix_ms);
+    if let (Some(before), Some(newest)) = (state.newest_ms, newest)
+        && newest > before
+    {
+        let fresh = items.iter().rev().take(MOST);
+        let count = fresh.filter(|item| item.at_unix_ms > before).count();
+        state.arrived = Some((count, now));
+    }
+    state.newest_ms = newest;
+    let still = Slide {
+        up: 0.0,
+        new_rows: 0,
+        mark: 0.0,
+    };
+    let Some((new_rows, since)) = state.arrived.filter(|_| motion::enabled(ctx)) else {
+        return still;
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let age = (now - since) as f32;
+    if age >= MARKED {
+        state.arrived = None;
+        return still;
+    }
+    ctx.request_repaint();
+    let t = egui::emath::easing::cubic_out((age / motion::MOVE).min(1.0));
+    #[allow(clippy::cast_precision_loss)]
+    let height = new_rows as f32 * ROW;
+    Slide {
+        up: height * (1.0 - t),
+        new_rows,
+        mark: 1.0 - age / MARKED,
+    }
+}
+
 fn note_box(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
     ui.horizontal(|ui| {
-        let send_width = 84.0;
+        let send_width = 92.0;
         let width = (ui.available_width() - send_width - S2).max(80.0);
         let mut submitted = false;
         ui.allocate_ui(vec2(width, 34.0), |ui| {
@@ -332,14 +413,15 @@ fn note_box(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
 
 fn outcome_look(p: &Palette, outcome: EditOutcome) -> (Icon, Color32, &'static str) {
     match outcome {
-        EditOutcome::Applied => (Icon::Check, p.ok, "Applied"),
+        // The normal case stays quiet, so the others stand out.
+        EditOutcome::Applied => (Icon::Check, p.muted, "Applied"),
         EditOutcome::Locked => (Icon::Lock, p.warn, "Locked by you"),
         EditOutcome::DryRun => (Icon::Eye, p.info, "Preview only"),
         EditOutcome::Refused => (Icon::Blocked, p.bad, "Refused by FL"),
     }
 }
 
-fn activity_row(ui: &mut Ui, cx: &Cx<'_>, item: &ActivityItem) {
+pub fn activity_row(ui: &mut Ui, cx: &Cx<'_>, item: &ActivityItem, slide: &Slide, index: usize) {
     let p = Palette::of(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let peer = item
@@ -376,36 +458,34 @@ fn activity_row(ui: &mut Ui, cx: &Cx<'_>, item: &ActivityItem) {
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &full));
 
     let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(rect, 4.0, p.raised.gamma_multiply(0.6));
+    // Only the picture slides; what can be pointed at is in place at once.
+    let rect = rect.translate(vec2(0.0, -slide.up));
+    if index < slide.new_rows {
+        let mark = mix(p.card, p.accent, 0.22).gamma_multiply(slide.mark);
+        painter.rect_filled(rect, 8.0, mark);
     }
-    painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.line));
+    if response.hovered() {
+        painter.rect_filled(rect, 8.0, p.raised);
+    } else {
+        painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.line));
+    }
     let middle = rect.center().y;
     let text = |x: f32, width: f32, text: &str, font: FontId, colour: Color32| {
         let galley = widgets::one_line(ui, text, font, colour, width);
         painter.galley(pos2(x, middle - galley.size().y / 2.0), galley, colour);
     };
     let wide = rect.width() > 560.0;
-    let small = FontId::proportional(12.5);
-    let mut x = rect.left() + S1;
+    let small = FontId::proportional(theme::SMALL);
+    let mut x = rect.left() + S2;
     if wide {
         text(x, 74.0, &when, small.clone(), p.muted);
         x += 78.0;
     }
-    if let Some(peer) = peer {
-        painter.circle_filled(pos2(x + 5.0, middle), 5.0, theme::peer_colour(peer.color));
-    } else {
-        painter.circle_stroke(pos2(x + 5.0, middle), 4.0, Stroke::new(1.5, p.outline));
-    }
+    let ring = peer.map_or(p.outline, |peer| theme::peer_colour(peer.color));
+    painter.circle_stroke(pos2(x + 5.0, middle), 4.0, Stroke::new(2.5, ring));
     x += 16.0;
     let who_width = if wide { 104.0 } else { 78.0 };
-    text(
-        x,
-        who_width - 8.0,
-        &who,
-        FontId::proportional(13.0),
-        p.muted,
-    );
+    text(x, who_width - 8.0, &who, small.clone(), p.muted);
     x += who_width;
     let end_width = match (&end, wide) {
         (None, _) => 0.0,
@@ -416,7 +496,7 @@ fn activity_row(ui: &mut Ui, cx: &Cx<'_>, item: &ActivityItem) {
         x,
         rect.right() - end_width - x - S2,
         &what,
-        FontId::proportional(14.0),
+        FontId::proportional(theme::BODY),
         p.text,
     );
     if let Some((icon, colour, word)) = end {
@@ -473,8 +553,7 @@ fn locks(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
     );
     let locked = &cx.snap.sync.locks;
     let out = &mut *cx.out;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+    widgets::choices(ui, |ui| {
         for group in ParamGroup::ALL {
             let target = LockTarget::Group(group);
             let on = locked.contains(&target);
@@ -491,19 +570,16 @@ fn locks(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
     ui.add_space(S1);
     ui.label(theme::small("Lock one track or channel"));
     ui.horizontal(|ui| {
-        ComboBox::from_id_salt("lock-kind")
-            .width(112.0)
-            .selected_text(if state.lock_channel {
-                "Channel"
-            } else {
-                "Mixer track"
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut state.lock_channel, false, "Mixer track");
-                ui.selectable_value(&mut state.lock_channel, true, "Channel");
-            })
-            .response
-            .accessible_name("What to lock");
+        let shown = if state.lock_channel {
+            "Channel"
+        } else {
+            "Mixer track"
+        };
+        widgets::dropdown(ui, "lock-kind", 116.0, shown, |ui| {
+            ui.selectable_value(&mut state.lock_channel, false, "Mixer track");
+            ui.selectable_value(&mut state.lock_channel, true, "Channel");
+        })
+        .accessible_name("What to lock");
         let range = if state.lock_channel {
             1..=MAX_CHANNEL + 1
         } else {
@@ -535,24 +611,29 @@ fn locks(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
         .auto_shrink([false, true])
         .show(ui, |ui| {
             for target in single {
-                widgets::sides(
-                    ui,
-                    |ui| {
-                        let warn = Palette::of(ui).warn;
-                        widgets::icon(ui, Icon::Lock, 14.0, warn);
-                        widgets::cut(ui, lock_name(*target));
-                    },
-                    |ui| {
-                        ui.push_id(target, |ui| {
-                            if ui.add(Btn::new("Unlock").quiet().small()).clicked() {
-                                out.push(AppCommand::SetLock {
-                                    target: *target,
-                                    locked: false,
-                                });
-                            }
-                        });
-                    },
-                );
+                let id = ui.scope_id().with(("seen", target));
+                let seen = motion::appear(ui.ctx(), id, motion::MOVE);
+                ui.scope(|ui| {
+                    ui.multiply_opacity(seen);
+                    widgets::sides(
+                        ui,
+                        |ui| {
+                            let warn = Palette::of(ui).warn;
+                            widgets::icon(ui, Icon::Lock, 14.0, warn);
+                            widgets::cut(ui, lock_name(*target));
+                        },
+                        |ui| {
+                            ui.push_id(target, |ui| {
+                                if widgets::hanging_right(ui, Btn::new("Unlock")).clicked() {
+                                    out.push(AppCommand::SetLock {
+                                        target: *target,
+                                        locked: false,
+                                    });
+                                }
+                            });
+                        },
+                    );
+                });
             }
         });
 }
@@ -562,7 +643,10 @@ fn tiers(ui: &mut Ui) {
     let p = Palette::of(ui);
     widgets::card_heading(ui, "What syncs live", "");
     let part = |ui: &mut Ui, icon, colour, title: &str, text: &str| {
-        widgets::chip(ui, Some(icon), title, colour);
+        ui.horizontal(|ui| {
+            widgets::icon(ui, icon, 16.0, colour);
+            ui.add(Label::new(theme::bold(title)).wrap());
+        });
         ui.add(Label::new(theme::small(text).color(p.muted)).wrap());
     };
     part(

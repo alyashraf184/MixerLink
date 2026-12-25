@@ -3,9 +3,10 @@
 use crate::app::{Confirm, Cx, Screen, heading};
 use crate::dialogs::Purpose;
 use crate::icons::Icon;
-use crate::theme::{self, Palette, S1};
+use crate::theme::{self, Palette, S1, S2};
 use crate::widgets::{self, Btn, safe};
-use egui::{Label, ProgressBar, Ui};
+use crate::{brand, motion};
+use egui::{Label, Ui};
 use mixerlink_app::api::{AppCommand, BackupView, OfferView, Phase, TransferState};
 use mixerlink_proto::control::OfferKind;
 use mixerlink_proto::limits::MAX_NOTE;
@@ -79,6 +80,9 @@ fn share(ui: &mut Ui, cx: &mut Cx<'_>, state: &mut State) {
     });
 }
 
+/// Diameter of the ring in front of a file.
+const RING: f32 = 42.0;
+
 fn offer_list(ui: &mut Ui, cx: &mut Cx<'_>, mine: bool) {
     let snap = cx.snap;
     // Requests that need an answer first, then the newest.
@@ -129,6 +133,8 @@ fn offer_list(ui: &mut Ui, cx: &mut Cx<'_>, mine: bool) {
 
 fn offer_row(ui: &mut Ui, cx: &mut Cx<'_>, view: &OfferView) {
     let p = Palette::of(ui);
+    let seen = motion::appear(ui.ctx(), ui.scope_id().with("seen"), motion::MOVE);
+    ui.multiply_opacity(seen);
     let offer = &view.offer;
     let owner = if view.mine {
         "You".to_owned()
@@ -147,7 +153,14 @@ fn offer_row(ui: &mut Ui, cx: &mut Cx<'_>, view: &OfferView) {
     widgets::sides(
         ui,
         |ui| {
-            widgets::icon(ui, icon, 26.0, p.muted);
+            let ring = match view.state {
+                TransferState::Active { .. } => p.accent,
+                TransferState::Finished { .. } => p.ok,
+                TransferState::Failed(_) => p.bad,
+                _ => brand::quiet_track(&p),
+            };
+            widgets::ringed(ui, icon, RING, ring, p.text);
+            ui.add_space(S1);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 widgets::cut(ui, theme::bold(safe(offer.path.file_name())))
@@ -159,8 +172,12 @@ fn offer_row(ui: &mut Ui, cx: &mut Cx<'_>, view: &OfferView) {
         },
         |ui| actions(ui, cx, view),
     );
+    // The details line up with the name, right of the ring.
+    ui.spacing_mut().indent = RING + S2 + S1;
+    ui.visuals_mut().indent_has_left_vline = false;
     ui.indent("details", |ui| {
         ui.spacing_mut().item_spacing.y = S1;
+        ui.spacing_mut().interact_size.y = 20.0;
         if view.requested_by_host && !view.mine {
             ui.horizontal(|ui| {
                 widgets::icon(ui, Icon::Info, 15.0, p.info);
@@ -202,12 +219,7 @@ fn progress(ui: &mut Ui, view: &OfferView) {
             );
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 150.0).clamp(80.0, 420.0);
-                ui.add(
-                    ProgressBar::new(part)
-                        .desired_width(width)
-                        .desired_height(8.0)
-                        .fill(p.accent_fill),
-                );
+                widgets::progress_bar(ui, ui.scope_id().with("bar"), part, width);
                 widgets::cut(ui, theme::small(text).color(p.muted));
             });
         }
@@ -335,10 +347,14 @@ fn backups(ui: &mut Ui, cx: &mut Cx<'_>) {
 
 fn backup_row(ui: &mut Ui, cx: &mut Cx<'_>, backup: &BackupView) {
     let p = Palette::of(ui);
+    let seen = motion::appear(ui.ctx(), ui.scope_id().with("seen"), motion::MOVE);
+    ui.multiply_opacity(seen);
     let when = widgets::ago(cx.now_ms, backup.created_unix_ms);
     widgets::sides(
         ui,
         |ui| {
+            widgets::ringed(ui, Icon::Clock, RING, brand::quiet_track(&p), p.text);
+            ui.add_space(S1);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 widgets::cut(ui, theme::bold(safe(&backup.original_name)));

@@ -6,7 +6,9 @@
 #![allow(clippy::print_stdout)]
 
 use anyhow::{Context, Result};
+use egui::Color32;
 use image::{ImageFormat, Rgba, RgbaImage};
+use mixerlink_ui::theme::{ORANGE, SLATE};
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::io::Cursor;
 use std::path::Path;
@@ -17,8 +19,12 @@ const CENTRE: f32 = BOARD / 2.0;
 const CORNER: f32 = 56.0;
 
 type Colour = [u8; 3];
-const TILE: Colour = [0xD4, 0x2B, 0x26];
-const LOWER: Colour = [0xFF, 0xB9, 0xB2];
+const fn rgb(colour: Color32) -> Colour {
+    [colour.r(), colour.g(), colour.b()]
+}
+/// The colours of the program itself, so that the logo always fits it.
+const TILE: Colour = rgb(ORANGE);
+const LOWER: Colour = rgb(SLATE);
 const UPPER: Colour = [0xFF, 0xFF, 0xFF];
 
 /// Every pixel is the average of this many points in each direction, for smooth edges.
@@ -208,7 +214,7 @@ fn svg(design: &Design) -> String {
         )
     };
     let [lower, upper] = design.middles();
-    let (tile, pink, white) = (hex(TILE), hex(LOWER), hex(UPPER));
+    let (tile, dark, white) = (hex(TILE), hex(LOWER), hex(UPPER));
     [
         format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {BOARD} {BOARD}" role="img" aria-label="MixerLink logo">"#
@@ -216,9 +222,9 @@ fn svg(design: &Design) -> String {
         mask("lower", &format!("M0 0H{BOARD}L0 {BOARD}Z"), upper),
         mask("upper", &format!("M{BOARD} 0V{BOARD}H0Z"), lower),
         format!(r#"<rect width="{BOARD}" height="{BOARD}" rx="{CORNER}" fill="{tile}"/>"#),
-        ring(lower, &pink, design.line, r#" mask="url(#lower)""#),
+        ring(lower, &dark, design.line, r#" mask="url(#lower)""#),
         ring(upper, &white, design.line, r#" mask="url(#upper)""#),
-        pointer(lower, &pink),
+        pointer(lower, &dark),
         pointer(upper, &white),
         "</svg>\n".to_owned(),
     ]

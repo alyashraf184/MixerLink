@@ -31,13 +31,21 @@ clips, so those travel as project files. The [user guide](docs/USER_GUIDE.md#wha
 
 ## Screenshots
 
-The people, plugins and files in these pictures are made up (demo mode).
+![Welcome page with the logo and the button "Let's make music"](docs/screenshots/welcome.png)
+
+MixerLink opens maximized with this page. One click, or Enter, leads to Home. The people, plugins and files in the pictures
+below are made up (demo mode).
 
 | | |
 |---|---|
-| ![Home page](docs/screenshots/home.png) | ![Setup match page](docs/screenshots/setup-match.png) |
-| ![Live session page](docs/screenshots/live.png) | ![Files page](docs/screenshots/files.png) |
-| ![FL Studio link page](docs/screenshots/fl-studio.png) | ![Settings page](docs/screenshots/settings.png) |
+| **Home, before a session**<br/>![Home page with forms to create and join a room, found rooms, and the state of the setup](docs/screenshots/lobby.png) | **Home, with your room open**<br/>![Home page with the room code, a person who waits for approval, people, and the latest activity](docs/screenshots/home.png) |
+| **Live session**<br/>![Live session page with people, activity and locks](docs/screenshots/live.png) | **Setup match**<br/>![Setup match page with a table that compares plugins](docs/screenshots/setup-match.png) |
+| **Files**<br/>![Files page with offered projects and samples](docs/screenshots/files.png) | **FL Studio link**<br/>![FL Studio link page with the setup steps](docs/screenshots/fl-studio.png) |
+| **Home, as a guest**<br/>![Home page of a guest with first steps, activity and people](docs/screenshots/home-joined.png) | **Settings**<br/>![Settings page](docs/screenshots/settings.png) |
+
+The orange and slate grey fit next to FL Studio on the same screen. The logo shows two linked mixer knobs, and in the program they turn when
+edits come in and go out. The settings offer a high contrast look and larger text. Animations stay off when they are switched
+off in Windows.
 
 ## How it works
 

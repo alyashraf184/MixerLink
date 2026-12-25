@@ -2,8 +2,10 @@
 //! sends commands.
 
 pub mod app;
+pub mod brand;
 pub mod dialogs;
 pub mod icons;
+pub mod motion;
 pub mod screens;
 pub mod screenshots;
 pub mod theme;
@@ -16,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const MIN_SIZE: [f32; 2] = [960.0, 640.0];
+/// The window starts maximized. This is its size once it is made smaller.
 const START_SIZE: [f32; 2] = [1280.0, 800.0];
 
 #[derive(Debug, Clone, Default)]
@@ -39,7 +42,9 @@ fn open_window(backend: Result<Arc<dyn Backend>, String>, options: Options) -> a
         .with_title("MixerLink")
         .with_app_id("MixerLink")
         .with_inner_size(START_SIZE)
-        .with_min_inner_size(MIN_SIZE);
+        .with_min_inner_size(MIN_SIZE)
+        // The pictures for the documentation need windows of a certain size.
+        .with_maximized(options.screenshot_dir.is_none());
     if let Some(image) = decode_png(include_bytes!("../../../assets/icon-256.png")) {
         let [width, height] = image.resolution().map(|v| u32::try_from(v).unwrap_or(0));
         viewport = viewport.with_icon(IconData {
@@ -62,10 +67,14 @@ fn open_window(backend: Result<Arc<dyn Backend>, String>, options: Options) -> a
         native,
         Box::new(move |cc| {
             theme::install_fonts(&cc.egui_ctx, true);
-            let app = App::new(&cc.egui_ctx, backend);
+            motion::set_enabled(&cc.egui_ctx, motion::wanted_by_windows());
+            let mut app = App::new(&cc.egui_ctx, backend);
             Ok(match options.screenshot_dir {
                 Some(dir) => Box::new(screenshots::Walker::new(app, dir)),
-                None => Box::new(app),
+                None => {
+                    app.greet();
+                    Box::new(app)
+                }
             })
         }),
     );
