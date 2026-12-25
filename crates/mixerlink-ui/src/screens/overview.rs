@@ -346,9 +346,12 @@ fn draw_tile(ui: &mut Ui, p: &Palette, tile: &Tile, size: Vec2) -> bool {
         };
         ui.painter().layout_job(job)
     };
+    // Narrow tiles use smaller letters before they cut anything.
     let mut value = line(&tile.value, theme::strong(19.0), p.text, 1);
-    if value.elided {
-        value = line(&tile.value, theme::strong(theme::BODY), p.text, 1);
+    for size in [theme::BODY, 12.0] {
+        if value.elided {
+            value = line(&tile.value, theme::strong(size), p.text, 1);
+        }
     }
     let mut lines = vec![line(tile.title, small.clone(), p.muted, 1), value];
     if tall {
@@ -376,7 +379,7 @@ fn draw_tile(ui: &mut Ui, p: &Palette, tile: &Tile, size: Vec2) -> bool {
     widgets::focus_ring(ui, &response, whole, f32::from(theme::CARD_RADIUS));
     let clicked = response.clicked();
     if !tall {
-        response.on_hover_text(&tile.hint);
+        response.on_hover_text(format!("{}. {}", tile.value, tile.hint));
     }
     clicked
 }
